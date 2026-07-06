@@ -46,3 +46,4 @@ graphify-out/cache/
 graphify-out/manifest.json
 graphify-out/cost.json
 .graphify*
+node_modules
