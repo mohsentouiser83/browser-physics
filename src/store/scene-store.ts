@@ -1,23 +1,25 @@
 import { create } from 'zustand';
+import {
+  applyMaterialPreset,
+  type MaterialKind,
+} from '@/physics/lib/materials';
 
 export type SceneObjectKind =
-  | 'rectangle'
-  | 'circle'
-  | 'triangle'
-  | 'pill'
-  | 'bomb'
-  | 'fan'
-  | 'tornado'
-  | 'blackhole';
+  | 'dummy'
+  | 'colt'
+  | 'shotgun'
+  | 'sniper';
 
-export type BalloonData = {
-  id: string;
-  parentId: string;
-  color: string;
-  offsetX: number;
-  offsetY: number;
-  createdAt: number;
-  popped: boolean;
+export type SceneSnapshot = {
+  objects: SceneObject[];
+  gravityScale: number;
+};
+
+export type SavedSceneSlot = 'slot-1' | 'slot-2' | 'slot-3';
+
+type HistoryState = {
+  past: SceneSnapshot[];
+  future: SceneSnapshot[];
 };
 
 export type SceneObject = {
@@ -36,218 +38,149 @@ export type SceneObject = {
   restitution: number;
   friction: number;
   density: number;
+  material: MaterialKind;
+  breakable: boolean;
   locked: boolean;
   fill: string;
-  armedAt?: number;
-  tornadoFadeOut?: number;
-  blackholeFadeOut?: number;
+  targetable?: boolean;
+  hp?: number;
+  maxHp?: number;
+  scoreValue?: number;
 };
 
 type SceneState = {
   objects: SceneObject[];
-  balloons: BalloonData[];
   gravityScale: number;
+  history: HistoryState;
+  savedScenes: Partial<Record<SavedSceneSlot, SceneSnapshot>>;
   seedObjects: () => void;
   addSceneObject: (object: SceneObject) => void;
   addObject: (kind: SceneObjectKind, x?: number, y?: number) => void;
+  clearScene: () => void;
   removeObject: (id: string) => void;
-  updateObjects: (objects: SceneObject[]) => void;
-  setGravityScale: (gravityScale: number) => void;
+  updateObjects: (objects: SceneObject[], recordHistory?: boolean) => void;
+  updateObject: (
+    id: string,
+    update: Partial<SceneObject>,
+    recordHistory?: boolean,
+  ) => void;
+  setObjectMaterial: (id: string, material: MaterialKind) => void;
+  setGravityScale: (gravityScale: number, recordHistory?: boolean) => void;
   resetScene: () => void;
-  addBalloon: (parentId: string) => void;
-  popBalloon: (balloonId: string) => void;
-  updateBalloon: (balloonId: string, update: Partial<BalloonData>) => void;
+  undo: () => void;
+  redo: () => void;
+  saveScene: (slot: SavedSceneSlot) => void;
+  loadScene: (slot: SavedSceneSlot) => void;
 };
 
+const STORAGE_KEY = 'browser-physics-scenes';
+const HISTORY_LIMIT = 40;
+
 const initialObjects = (): SceneObject[] => [
-  {
-    id: 'card-1',
-    label: 'Info Card',
-    kind: 'rectangle',
-    x: 220,
-    y: 140,
-    width: 180,
-    height: 180,
-    angle: -0.08,
+  applyMaterialPreset({
+    id: 'dummy-1',
+    label: 'Linear Man',
+    kind: 'dummy',
+    x: 420,
+    y: 220,
+    width: 62,
+    height: 168,
+    angle: 0.03,
     vx: 0,
     vy: 0,
-    mass: 1.2,
-    restitution: 0.28,
-    friction: 0.46,
-    density: 0.0015,
+    mass: 1.35,
+    restitution: 0.18,
+    friction: 0.64,
+    density: 0.0022,
+    material: 'wood',
+    breakable: false,
     locked: false,
-    fill: '#15151a',
-  },
-  {
-    id: 'ball-1',
-    label: 'Accent Ball',
-    kind: 'circle',
-    x: 440,
-    y: 80,
-    width: 144,
-    height: 144,
-    radius: 72,
-    angle: 0,
+    fill: '#c49b74',
+  }, 'wood'),
+  applyMaterialPreset({
+    id: 'colt-1',
+    label: 'Colt Revolver',
+    kind: 'colt',
+    x: 560,
+    y: 150,
+    width: 152,
+    height: 54,
+    angle: -0.28,
     vx: 0,
     vy: 0,
-    mass: 0.8,
-    restitution: 0.82,
-    friction: 0.05,
-    density: 0.0012,
+    mass: 1.15,
+    restitution: 0.2,
+    friction: 0.54,
+    density: 0.0024,
+    material: 'metal',
+    breakable: false,
     locked: false,
-    fill: '#6c78ff',
-  },
+    fill: '#5f5a58',
+  }, 'metal'),
 ];
 
 function makeId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function makeFragmentBase(target: SceneObject, label: string, kind: SceneObjectKind) {
+function cloneSnapshot(snapshot: SceneSnapshot): SceneSnapshot {
   return {
-    id: makeId('shard'),
-    label,
-    kind,
-    angle: target.angle,
-    mass: Math.max(0.18, target.mass / 4),
-    restitution: Math.min(0.92, target.restitution + 0.08),
-    friction: Math.max(0.08, target.friction - 0.08),
-    density: target.density,
-    locked: false,
-    fill: target.fill,
+    objects: snapshot.objects.map((object) => ({ ...object })),
+    gravityScale: snapshot.gravityScale,
   };
 }
 
-export function createHammerFragments(target: SceneObject): SceneObject[] {
-  if (target.locked || target.kind === 'bomb' || target.kind === 'fan') {
-    return [];
-  }
-
-  if (target.kind === 'circle') {
-    const radius = Math.max(16, Math.floor((target.radius ?? target.width / 2) / 2));
-    if (radius < 18) {
-      return [];
-    }
-
-    return [
-      { ...makeFragmentBase(target, 'Orb Shard', 'circle'), x: target.x - radius * 0.72, y: target.y - radius * 0.28, width: radius * 2, height: radius * 2, radius, vx: -4.2, vy: -5.8 },
-      { ...makeFragmentBase(target, 'Orb Shard', 'circle'), x: target.x + radius * 0.76, y: target.y - radius * 0.2, width: radius * 2, height: radius * 2, radius, vx: 4.4, vy: -5.4 },
-      { ...makeFragmentBase(target, 'Orb Shard', 'circle'), x: target.x - radius * 0.34, y: target.y + radius * 0.84, width: radius * 2, height: radius * 2, radius, vx: -2.4, vy: -1.8 },
-      { ...makeFragmentBase(target, 'Orb Shard', 'circle'), x: target.x + radius * 0.42, y: target.y + radius * 0.8, width: radius * 2, height: radius * 2, radius, vx: 2.7, vy: -1.5 },
-    ];
-  }
-
-  if (target.kind === 'triangle') {
-    const size = Math.max(28, Math.floor(target.width / 2.2));
-    if (size < 34) {
-      return [];
-    }
-
-    return [
-      { ...makeFragmentBase(target, 'Tri Shard', 'triangle'), x: target.x - size * 0.34, y: target.y - size * 0.2, width: size, height: size, vx: -4.8, vy: -5.2 },
-      { ...makeFragmentBase(target, 'Tri Shard', 'triangle'), x: target.x + size * 0.34, y: target.y - size * 0.18, width: size, height: size, vx: 4.8, vy: -5.2 },
-      { ...makeFragmentBase(target, 'Tri Shard', 'triangle'), x: target.x, y: target.y + size * 0.36, width: size, height: size, vx: 0, vy: -1.4 },
-    ];
-  }
-
-  const shardWidth = Math.max(26, Math.floor(target.width / 2.1));
-  const shardHeight = Math.max(26, Math.floor(target.height / 2.1));
-  if (shardWidth < 32 || shardHeight < 32) {
-    return [];
-  }
-
-  return [
-    { ...makeFragmentBase(target, 'Shard', 'rectangle'), x: target.x - shardWidth * 0.34, y: target.y - shardHeight * 0.34, width: shardWidth, height: shardHeight, vx: -4.9, vy: -5.7 },
-    { ...makeFragmentBase(target, 'Shard', 'rectangle'), x: target.x + shardWidth * 0.34, y: target.y - shardHeight * 0.34, width: shardWidth, height: shardHeight, vx: 4.9, vy: -5.7 },
-    { ...makeFragmentBase(target, 'Shard', 'rectangle'), x: target.x - shardWidth * 0.32, y: target.y + shardHeight * 0.34, width: shardWidth, height: shardHeight, vx: -3.1, vy: -1.9 },
-    { ...makeFragmentBase(target, 'Shard', 'rectangle'), x: target.x + shardWidth * 0.32, y: target.y + shardHeight * 0.34, width: shardWidth, height: shardHeight, vx: 3.1, vy: -1.9 },
-  ];
+function createInitialSnapshot(): SceneSnapshot {
+  return {
+    objects: initialObjects(),
+    gravityScale: 0.8,
+  };
 }
 
-export function createDestructionFragments(target: SceneObject): SceneObject[] {
-  if (
-    target.locked ||
-    target.kind === 'bomb' ||
-    target.kind === 'fan' ||
-    target.kind === 'tornado' ||
-    target.kind === 'blackhole'
-  ) {
-    return [];
-  }
-
-  if (target.kind === 'circle') {
-    const sourceRadius = target.radius ?? target.width / 2;
-    const radius = Math.max(9, Math.floor(sourceRadius / 3));
-    if (radius < 12) {
-      return [];
-    }
-
-    const offsets: Array<[number, number]> = [
-      [-1.15, -0.75],
-      [0, -1.1],
-      [1.1, -0.6],
-      [-0.95, 0.2],
-      [0.95, 0.2],
-      [-0.45, 1.02],
-      [0.45, 1.02],
-    ];
-
-    return offsets.map(([ox, oy], index) => ({
-      ...makeFragmentBase(target, 'Orb Chip', 'circle'),
-      x: target.x + ox * radius,
-      y: target.y + oy * radius,
-      width: radius * 2,
-      height: radius * 2,
-      radius,
-      vx: ox * (3.4 + index * 0.18),
-      vy: oy * 2.8 - 3.2,
-    }));
-  }
-
-  if (target.kind === 'triangle') {
-    const size = Math.max(18, Math.floor(target.width / 3));
-    if (size < 22) {
-      return [];
-    }
-
-    return [
-      { ...makeFragmentBase(target, 'Tri Chip', 'triangle'), x: target.x - size * 0.7, y: target.y - size * 0.25, width: size, height: size, vx: -4.4, vy: -4.8 },
-      { ...makeFragmentBase(target, 'Tri Chip', 'triangle'), x: target.x, y: target.y - size * 0.65, width: size, height: size, vx: 0, vy: -5.3 },
-      { ...makeFragmentBase(target, 'Tri Chip', 'triangle'), x: target.x + size * 0.7, y: target.y - size * 0.25, width: size, height: size, vx: 4.4, vy: -4.8 },
-      { ...makeFragmentBase(target, 'Tri Chip', 'triangle'), x: target.x - size * 0.35, y: target.y + size * 0.55, width: size, height: size, vx: -2.4, vy: -1.2 },
-      { ...makeFragmentBase(target, 'Tri Chip', 'triangle'), x: target.x + size * 0.35, y: target.y + size * 0.55, width: size, height: size, vx: 2.4, vy: -1.2 },
-    ];
-  }
-
-  const shardWidth = Math.max(14, Math.floor(target.width / 3.2));
-  const shardHeight = Math.max(14, Math.floor(target.height / 3.2));
-  if (shardWidth < 18 || shardHeight < 18) {
-    return [];
-  }
-
-  const offsets: Array<[number, number]> = [
-    [-1, -1],
-    [0, -1],
-    [1, -1],
-    [-1, 0],
-    [1, 0],
-    [-1, 1],
-    [0, 1],
-    [1, 1],
-  ];
-
-  return offsets.map(([ox, oy], index) => ({
-    ...makeFragmentBase(target, 'Shard', 'rectangle'),
-    x: target.x + ox * shardWidth * 0.72,
-    y: target.y + oy * shardHeight * 0.72,
-    width: shardWidth,
-    height: shardHeight,
-    vx: ox * (3.2 + (index % 3) * 0.55),
-    vy: oy * 2.3 - 3.1,
-  }));
+function getSnapshot(state: Pick<SceneState, 'objects' | 'gravityScale'>): SceneSnapshot {
+  return cloneSnapshot({
+    objects: state.objects,
+    gravityScale: state.gravityScale,
+  });
 }
 
-const BALLOON_COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
+function withSnapshot(state: SceneState, snapshot: SceneSnapshot) {
+  return {
+    ...state,
+    ...cloneSnapshot(snapshot),
+  };
+}
+
+function pushHistory(state: SceneState): HistoryState {
+  const nextPast = [...state.history.past, getSnapshot(state)].slice(-HISTORY_LIMIT);
+  return { past: nextPast, future: [] };
+}
+
+function loadSavedScenes(): Partial<Record<SavedSceneSlot, SceneSnapshot>> {
+  if (typeof window === 'undefined') {
+    return {};
+  }
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw) as Partial<Record<SavedSceneSlot, SceneSnapshot>>;
+    return Object.fromEntries(
+      Object.entries(parsed).map(([key, value]) => [key, cloneSnapshot(value)]),
+    ) as Partial<Record<SavedSceneSlot, SceneSnapshot>>;
+  } catch {
+    return {};
+  }
+}
+
+function persistSavedScenes(savedScenes: Partial<Record<SavedSceneSlot, SceneSnapshot>>) {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(savedScenes));
+}
 
 export function createObject(
   kind: SceneObjectKind,
@@ -258,125 +191,159 @@ export function createObject(
   const x = spawnX ?? 220 + offset;
   const y = spawnY ?? 60;
 
-  if (kind === 'circle') {
-    return {
-      id: makeId('ball'), label: 'Ball', kind, x, y,
-      width: 72, height: 72, radius: 36, angle: 0,
-      vx: 0, vy: 0, mass: 0.6, restitution: 0.86,
-      friction: 0.03, density: 0.001, locked: false, fill: '#6c78ff',
-    };
+  if (kind === 'dummy') {
+    return applyMaterialPreset({
+      id: makeId('dummy'), label: 'Linear Man', kind, x, y,
+      width: 62, height: 168, angle: 0,
+      vx: 0, vy: 0, mass: 1.35, restitution: 0.18,
+      friction: 0.64, density: 0.0022, material: 'wood', breakable: false, locked: false, fill: '#c49b74',
+    }, 'wood');
   }
 
-  if (kind === 'triangle') {
-    return {
-      id: makeId('tri'), label: 'Triangle', kind, x, y,
-      width: 96, height: 96, angle: 0,
-      vx: 0, vy: 0, mass: 0.9, restitution: 0.38,
-      friction: 0.42, density: 0.0013, locked: false, fill: '#ffb86b',
-    };
+  if (kind === 'colt') {
+    return applyMaterialPreset({
+      id: makeId('colt'), label: 'Colt 1911', kind, x, y,
+      width: 138, height: 46, angle: -0.24,
+      vx: 0, vy: 0, mass: 1.1, restitution: 0.18,
+      friction: 0.58, density: 0.0026, material: 'metal', breakable: false, locked: false, fill: '#5f5a58',
+    }, 'metal');
   }
 
-  if (kind === 'pill') {
-    return {
-      id: makeId('pill'), label: 'Pill', kind, x, y,
-      width: 148, height: 68, angle: 0,
-      vx: 0, vy: 0, mass: 1, restitution: 0.32,
-      friction: 0.38, density: 0.0014, locked: false, fill: '#8dd3c7',
-    };
+  if (kind === 'shotgun') {
+    return applyMaterialPreset({
+      id: makeId('shotgun'), label: 'Pump Shotgun', kind, x, y,
+      width: 242, height: 52, angle: -0.16,
+      vx: 0, vy: 0, mass: 3.4, restitution: 0.11,
+      friction: 0.66, density: 0.0034, material: 'metal', breakable: false, locked: false, fill: '#40352b',
+    }, 'metal');
   }
 
-  if (kind === 'bomb') {
-    return {
-      id: makeId('bomb'), label: 'Cartoon Bomb', kind, x, y,
-      width: 74, height: 74, radius: 37, angle: 0,
-      vx: 0, vy: 0, mass: 1.24, restitution: 0.24,
-      friction: 0.44, density: 0.0019, locked: false, fill: '#111827',
-      armedAt: Date.now(),
-    };
+  if (kind === 'sniper') {
+    return applyMaterialPreset({
+      id: makeId('sniper'), label: 'Sniper Rifle', kind, x, y,
+      width: 292, height: 54, angle: -0.12,
+      vx: 0, vy: 0, mass: 5.2, restitution: 0.08,
+      friction: 0.72, density: 0.0038, material: 'metal', breakable: false, locked: false, fill: '#2e3439',
+    }, 'metal');
   }
 
-  if (kind === 'fan') {
-    return {
-      id: makeId('fan'), label: 'Desk Fan', kind, x, y,
-      width: 104, height: 104, angle: 0,
-      vx: 0, vy: 0, mass: 1.45, restitution: 0.22,
-      friction: 0.48, density: 0.0019, locked: false, fill: '#cbd5e1',
-    };
-  }
-
-  if (kind === 'tornado') {
-    return {
-      id: makeId('tornado'), label: 'Tornado', kind, x, y,
-      width: 60, height: 60, angle: 0,
-      vx: 0, vy: 0, mass: 0, restitution: 0,
-      friction: 0, density: 0, locked: true, fill: 'transparent',
-    };
-  }
-
-  if (kind === 'blackhole') {
-    return {
-      id: makeId('blackhole'), label: 'Black Hole', kind, x, y,
-      width: 80, height: 80, angle: 0,
-      vx: 0, vy: 0, mass: 0, restitution: 0,
-      friction: 0, density: 0, locked: true, fill: 'transparent',
-    };
-  }
-
-  return {
-    id: makeId('box'), label: 'Box', kind, x, y,
-    width: 110, height: 110, angle: 0,
-    vx: 0, vy: 0, mass: 1, restitution: 0.24,
-    friction: 0.5, density: 0.0014, locked: false, fill: '#15151a',
-  };
+  return createObject('dummy', offset, x, y);
 }
 
-export const useSceneStore = create<SceneState>((set) => ({
-  objects: initialObjects(),
-  balloons: [],
-  gravityScale: 0.8,
-  seedObjects: () => set({ objects: initialObjects(), balloons: [] }),
-  addSceneObject: (object) =>
-    set((state) => ({
-      objects: [...state.objects, object],
-    })),
-  addObject: (kind, x, y) =>
-    set((state) => {
-      const offset = state.objects.length * 14;
-      return { objects: [...state.objects, createObject(kind, offset, x, y)] };
-    }),
-  removeObject: (id) =>
-    set((state) => ({
-      objects: state.objects.filter((o) => o.id !== id),
-      balloons: state.balloons.filter((b) => b.parentId !== id),
-    })),
-  updateObjects: (objects) => set({ objects }),
-  setGravityScale: (gravityScale) => set({ gravityScale }),
-  resetScene: () => set({ objects: initialObjects(), gravityScale: 0.8, balloons: [] }),
-  addBalloon: (parentId) =>
-    set((state) => {
-      const color =
-        BALLOON_COLORS[Math.floor(Math.random() * BALLOON_COLORS.length)] ?? '#ef4444';
-      const balloon: BalloonData = {
-        id: makeId('balloon'),
-        parentId,
-        color,
-        offsetX: (Math.random() - 0.5) * 28,
-        offsetY: -72 - Math.random() * 26,
-        createdAt: Date.now(),
-        popped: false,
-      };
-      return { balloons: [...state.balloons, balloon] };
-    }),
-  popBalloon: (balloonId) =>
-    set((state) => ({
-      balloons: state.balloons.map((b) =>
-        b.id === balloonId ? { ...b, popped: true } : b,
-      ),
-    })),
-  updateBalloon: (balloonId, update) =>
-    set((state) => ({
-      balloons: state.balloons.map((b) =>
-        b.id === balloonId ? { ...b, ...update } : b,
-      ),
-    })),
-}));
+export const useSceneStore = create<SceneState>((set, get) => {
+  const initialSnapshot = createInitialSnapshot();
+  const savedScenes = loadSavedScenes();
+
+  return {
+    ...cloneSnapshot(initialSnapshot),
+    history: { past: [], future: [] },
+    savedScenes,
+    seedObjects: () =>
+      set((state) => ({
+        ...withSnapshot(state, createInitialSnapshot()),
+        history: pushHistory(state),
+      })),
+    addSceneObject: (object) =>
+      set((state) => ({
+        objects: [...state.objects, object],
+        history: pushHistory(state),
+      })),
+    addObject: (kind, x, y) =>
+      set((state) => {
+        const offset = state.objects.length * 14;
+        return {
+          objects: [...state.objects, createObject(kind, offset, x, y)],
+          history: pushHistory(state),
+        };
+      }),
+    clearScene: () =>
+      set((state) => ({
+        objects: [],
+        history: pushHistory(state),
+      })),
+    removeObject: (id) =>
+      set((state) => ({
+        objects: state.objects.filter((o) => o.id !== id),
+        history: pushHistory(state),
+      })),
+    updateObjects: (objects, recordHistory = false) =>
+      set((state) => ({
+        objects,
+        history: recordHistory ? pushHistory(state) : state.history,
+      })),
+    updateObject: (id, update, recordHistory = true) =>
+      set((state) => ({
+        objects: state.objects.map((object) =>
+          object.id === id ? { ...object, ...update } : object,
+        ),
+        history: recordHistory ? pushHistory(state) : state.history,
+      })),
+    setObjectMaterial: (id, material) =>
+      set((state) => ({
+        objects: state.objects.map((object) =>
+          object.id === id ? applyMaterialPreset(object, material) : object,
+        ),
+        history: pushHistory(state),
+      })),
+    setGravityScale: (gravityScale, recordHistory = true) =>
+      set((state) => ({
+        gravityScale,
+        history: recordHistory ? pushHistory(state) : state.history,
+      })),
+    resetScene: () =>
+      set((state) => ({
+        ...withSnapshot(state, createInitialSnapshot()),
+        history: pushHistory(state),
+      })),
+    undo: () =>
+      set((state) => {
+        const previous = state.history.past.at(-1);
+        if (!previous) {
+          return state;
+        }
+        const current = getSnapshot(state);
+        return {
+          ...withSnapshot(state, previous),
+          history: {
+            past: state.history.past.slice(0, -1),
+            future: [current, ...state.history.future].slice(0, HISTORY_LIMIT),
+          },
+        };
+      }),
+    redo: () =>
+      set((state) => {
+        const next = state.history.future[0];
+        if (!next) {
+          return state;
+        }
+        const current = getSnapshot(state);
+        return {
+          ...withSnapshot(state, next),
+          history: {
+            past: [...state.history.past, current].slice(-HISTORY_LIMIT),
+            future: state.history.future.slice(1),
+          },
+        };
+      }),
+    saveScene: (slot) =>
+      set((state) => {
+        const nextSavedScenes = {
+          ...state.savedScenes,
+          [slot]: getSnapshot(state),
+        };
+        persistSavedScenes(nextSavedScenes);
+        return { savedScenes: nextSavedScenes };
+      }),
+    loadScene: (slot) =>
+      set((state) => {
+        const snapshot = state.savedScenes[slot];
+        if (!snapshot) {
+          return state;
+        }
+        return {
+          ...withSnapshot(state, snapshot),
+          history: pushHistory(state),
+        };
+      }),
+  };
+});

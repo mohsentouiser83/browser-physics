@@ -7,23 +7,17 @@
    sound‑effect that fades in / out and supports volume / mute.
    ─────────────────────────────────────────────────────────────── */
 
-type SoundId =
-  | 'hammer-impact'
-  | 'bomb-tick'
-  | 'bomb-explosion'
-  | 'fan-whoosh'
+export type SoundId =
   | 'quake-rumble'
-  | 'tornado-wind'
-  | 'tornado-whirl'
-  | 'meteor-whoosh'
-  | 'meteor-explosion'
-  | 'blackhole-ambient'
-  | 'blackhole-devour'
-  | 'balloon-inflate'
-  | 'balloon-pop'
-  | 'shockwave-boom'
-  | 'wind-gust'
-  | 'ui-click';
+  | 'ui-click'
+  | 'firearm-pistol'
+  | 'firearm-shotgun'
+  | 'firearm-rifle'
+  | 'bullet-hit-flesh'
+  | 'bullet-hit-heavy'
+  | 'near-whiff'
+  | 'score-tick'
+  | 'level-clear';
 
 /* ── helpers ────────────────────────────────────────────────── */
 
@@ -116,97 +110,6 @@ function connectChain(nodes: AudioNode[], category: 'effects' | 'ui' = 'effects'
 
 /* ── sound presets ───────────────────────────────────────────── */
 
-function playHammerImpact() {
-  const c = getCtx();
-  const t = c.currentTime;
-
-  // Metallic clang
-  const osc = c.createOscillator();
-  osc.type = 'square';
-  osc.frequency.setValueAtTime(320, t);
-  osc.frequency.exponentialRampToValueAtTime(80, t + 0.15);
-  const oscGain = gain(0.35);
-  oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
-  const oscFilter = lowpass(osc, 2400);
-  connectChain([osc, oscFilter, oscGain]);
-
-  // Noise thud
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.18, c.sampleRate);
-  const nsGain = gain(0.28);
-  nsGain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-  const nsFilter = bandpass(ns, 600, 1.5);
-  connectChain([ns, nsFilter, nsGain]);
-
-  osc.start(t);
-  osc.stop(t + 0.25);
-  ns.start(t);
-}
-
-function playBombTick() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const osc = c.createOscillator();
-  osc.type = 'sine';
-  osc.frequency.value = 1200;
-  const g = gain(0.12);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.04);
-  connectChain([osc, g]);
-  osc.start(t);
-  osc.stop(t + 0.04);
-}
-
-function playBombExplosion() {
-  const c = getCtx();
-  const t = c.currentTime;
-
-  // Low rumble
-  const osc = c.createOscillator();
-  osc.type = 'sawtooth';
-  osc.frequency.setValueAtTime(100, t);
-  osc.frequency.exponentialRampToValueAtTime(20, t + 0.6);
-  const oscGain = gain(0.4);
-  oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
-  const oscFilter = lowpass(osc, 400);
-  connectChain([osc, oscFilter, oscGain]);
-
-  // Explosion noise
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.7, c.sampleRate);
-  const nsGain = gain(0.45);
-  nsGain.gain.setValueAtTime(0.45, t);
-  nsGain.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
-  const nsFilter = lowpass(ns, 1800);
-  connectChain([ns, nsFilter, nsGain]);
-
-  // Crack
-  const crack = c.createBufferSource();
-  crack.buffer = noiseBuffer(0.1, c.sampleRate);
-  const crackGain = gain(0.3);
-  crackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-  const crackFilter = highpass(crack, 2000);
-  connectChain([crack, crackFilter, crackGain]);
-
-  osc.start(t);
-  osc.stop(t + 0.6);
-  ns.start(t);
-  crack.start(t);
-}
-
-function playFanWhoosh() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.5, c.sampleRate);
-  const g = gain(0.15);
-  g.gain.setValueAtTime(0, t);
-  g.gain.linearRampToValueAtTime(0.15, t + 0.15);
-  g.gain.linearRampToValueAtTime(0, t + 0.5);
-  const f = bandpass(ns, 800, 2);
-  connectChain([ns, f, g]);
-  ns.start(t);
-}
-
 function playQuakeRumble() {
   const c = getCtx();
   const t = c.currentTime;
@@ -231,241 +134,6 @@ function playQuakeRumble() {
   ns.start(t);
 }
 
-/* ── Tornado ─────────────────────────────────────────────────── */
-
-function createTornadoWind(): { stop: () => void; setIntensity: (v: number) => void } {
-  const c = getCtx();
-  const t = c.currentTime;
-
-  // Base wind noise
-  const ns1 = c.createBufferSource();
-  ns1.buffer = noiseBuffer(8, c.sampleRate);
-  ns1.loop = true;
-  const f1 = bandpass(ns1, 600, 0.8);
-  const g1 = gain(0);
-  g1.gain.linearRampToValueAtTime(0.18, t + 1.5);
-
-  // High whistling wind
-  const ns2 = c.createBufferSource();
-  ns2.buffer = noiseBuffer(8, c.sampleRate);
-  ns2.loop = true;
-  const f2 = bandpass(ns2, 2200, 3);
-  const g2 = gain(0);
-  g2.gain.linearRampToValueAtTime(0.08, t + 1.5);
-
-  // Low rumble
-  const osc = c.createOscillator();
-  osc.type = 'sawtooth';
-  osc.frequency.value = 55;
-  const fo = lowpass(osc, 120);
-  const go = gain(0);
-  go.gain.linearRampToValueAtTime(0.12, t + 1.5);
-
-  connectChain([ns1, f1, g1]);
-  connectChain([ns2, f2, g2]);
-  connectChain([osc, fo, go]);
-
-  ns1.start(t);
-  ns2.start(t);
-  osc.start(t);
-
-  return {
-    stop() {
-      const now = c.currentTime;
-      g1.gain.linearRampToValueAtTime(0, now + 1);
-      g2.gain.linearRampToValueAtTime(0, now + 1);
-      go.gain.linearRampToValueAtTime(0, now + 1);
-      setTimeout(() => {
-        ns1.stop();
-        ns2.stop();
-        osc.stop();
-      }, 1200);
-    },
-    setIntensity(v: number) {
-      g1.gain.value = 0.18 * v;
-      g2.gain.value = 0.08 * v;
-      go.gain.value = 0.12 * v;
-    },
-  };
-}
-
-function playTornadoWhirl() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.3, c.sampleRate);
-  const g = gain(0.06);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-  const f = bandpass(ns, 3000, 4);
-  connectChain([ns, f, g]);
-  ns.start(t);
-}
-
-/* ── Meteor ─────────────────────────────────────────────────── */
-
-function createMeteorWhoosh(): { stop: () => void; setIntensity: (v: number) => void } {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(4, c.sampleRate);
-  ns.loop = true;
-  const g = gain(0);
-  g.gain.linearRampToValueAtTime(0.22, t + 0.4);
-  const f = bandpass(ns, 500, 1);
-  connectChain([ns, f, g]);
-  ns.start(t);
-  return {
-    stop() {
-      const now = c.currentTime;
-      g.gain.linearRampToValueAtTime(0, now + 0.3);
-      setTimeout(() => ns.stop(), 400);
-    },
-    setIntensity(v: number) {
-      g.gain.value = 0.22 * Math.max(0, Math.min(1.5, v));
-    },
-  };
-}
-
-function playMeteorExplosion() {
-  playBombExplosion();
-}
-
-/* ── Black Hole ─────────────────────────────────────────────── */
-
-function createBlackHoleAmbient(): { stop: () => void; setIntensity: (v: number) => void } {
-  const c = getCtx();
-  const t = c.currentTime;
-
-  const osc1 = c.createOscillator();
-  osc1.type = 'sine';
-  osc1.frequency.value = 42;
-  const g1 = gain(0);
-  g1.gain.linearRampToValueAtTime(0.14, t + 2);
-
-  const osc2 = c.createOscillator();
-  osc2.type = 'sine';
-  osc2.frequency.value = 63;
-  const g2 = gain(0);
-  g2.gain.linearRampToValueAtTime(0.08, t + 2);
-
-  // Sub-bass drone
-  const osc3 = c.createOscillator();
-  osc3.type = 'triangle';
-  osc3.frequency.value = 28;
-  const g3 = gain(0);
-  g3.gain.linearRampToValueAtTime(0.1, t + 2);
-
-  connectChain([osc1, g1]);
-  connectChain([osc2, g2]);
-  connectChain([osc3, g3]);
-
-  osc1.start(t);
-  osc2.start(t);
-  osc3.start(t);
-
-  return {
-    stop() {
-      const now = c.currentTime;
-      g1.gain.linearRampToValueAtTime(0, now + 2);
-      g2.gain.linearRampToValueAtTime(0, now + 2);
-      g3.gain.linearRampToValueAtTime(0, now + 2);
-      setTimeout(() => {
-        osc1.stop();
-        osc2.stop();
-        osc3.stop();
-      }, 2200);
-    },
-    setIntensity(v: number) {
-      g1.gain.value = 0.14 * v;
-      g2.gain.value = 0.08 * v;
-      g3.gain.value = 0.1 * v;
-    },
-  };
-}
-
-function playBlackHoleDevour() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const osc = c.createOscillator();
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(800, t);
-  osc.frequency.exponentialRampToValueAtTime(40, t + 0.5);
-  const g = gain(0.2);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
-  connectChain([osc, g]);
-  osc.start(t);
-  osc.stop(t + 0.5);
-}
-
-/* ── Balloon ────────────────────────────────────────────────── */
-
-function playBalloonInflate() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.35, c.sampleRate);
-  const g = gain(0);
-  g.gain.linearRampToValueAtTime(0.12, t + 0.2);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-  const f = highpass(ns, 1200);
-  connectChain([ns, f, g]);
-  ns.start(t);
-}
-
-function playBalloonPop() {
-  const c = getCtx();
-  const t = c.currentTime;
-
-  // Sharp crack
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.12, c.sampleRate);
-  const g1 = gain(0.4);
-  g1.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
-  const f1 = bandpass(ns, 3000, 2);
-  connectChain([ns, f1, g1]);
-
-  // High ping
-  const osc = c.createOscillator();
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(2000, t);
-  osc.frequency.exponentialRampToValueAtTime(600, t + 0.06);
-  const g2 = gain(0.18);
-  g2.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
-  connectChain([osc, g2]);
-
-  ns.start(t);
-  osc.start(t);
-  osc.stop(t + 0.06);
-}
-
-/* ── Shockwave / Wind ────────────────────────────────────────── */
-
-function playShockwave() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(1, c.sampleRate);
-  const g = gain(0);
-  g.gain.linearRampToValueAtTime(0.35, t + 0.05);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 1);
-  const f = lowpass(ns, 600);
-  connectChain([ns, f, g]);
-  ns.start(t);
-}
-
-function playWindGust() {
-  const c = getCtx();
-  const t = c.currentTime;
-  const ns = c.createBufferSource();
-  ns.buffer = noiseBuffer(0.6, c.sampleRate);
-  const g = gain(0);
-  g.gain.linearRampToValueAtTime(0.12, t + 0.15);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.6);
-  const f = bandpass(ns, 900, 1.5);
-  connectChain([ns, f, g]);
-  ns.start(t);
-}
-
 function playUiClick() {
   const c = getCtx();
   const t = c.currentTime;
@@ -478,6 +146,66 @@ function playUiClick() {
   connectChain([osc, g], 'ui');
   osc.start(t);
   osc.stop(t + 0.09);
+}
+
+function playToyTone(kind: 'pop' | 'boom' | 'zap' | 'twang' | 'thunk' | 'boing' | 'whiff' | 'clear') {
+  const c = getCtx();
+  const t = c.currentTime;
+  const osc = c.createOscillator();
+  const g = gain(kind === 'boom' ? 0.34 : 0.18);
+  const ns = c.createBufferSource();
+  const noiseGain = gain(kind === 'whiff' ? 0.09 : 0.16);
+
+  osc.type = kind === 'twang' || kind === 'boing' ? 'triangle' : 'square';
+  const start = kind === 'boom' ? 120 : kind === 'zap' ? 980 : kind === 'clear' ? 660 : 420;
+  const end = kind === 'boing' ? 820 : kind === 'whiff' ? 260 : kind === 'boom' ? 45 : 180;
+  osc.frequency.setValueAtTime(start, t);
+  osc.frequency.exponentialRampToValueAtTime(end, t + 0.18);
+  g.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'clear' ? 0.42 : 0.2));
+  connectChain([osc, g]);
+
+  ns.buffer = noiseBuffer(kind === 'boom' ? 0.28 : 0.12, c.sampleRate);
+  noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+  const filteredNoise = kind === 'whiff' ? highpass(ns, 1800) : bandpass(ns, kind === 'boom' ? 180 : 1100, 1.6);
+  connectChain([ns, filteredNoise, noiseGain]);
+
+  osc.start(t);
+  osc.stop(t + 0.45);
+  ns.start(t);
+}
+
+function playFirearm(kind: 'pistol' | 'shotgun' | 'rifle') {
+  const c = getCtx();
+  const t = c.currentTime;
+  const power = kind === 'shotgun' ? 0.52 : kind === 'rifle' ? 0.44 : 0.28;
+  const body = c.createOscillator();
+  body.type = 'sawtooth';
+  body.frequency.setValueAtTime(kind === 'rifle' ? 130 : kind === 'shotgun' ? 95 : 180, t);
+  body.frequency.exponentialRampToValueAtTime(36, t + 0.16);
+  const bodyGain = gain(power);
+  bodyGain.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'shotgun' ? 0.42 : 0.24));
+  connectChain([body, lowpass(body, kind === 'rifle' ? 520 : 430), bodyGain]);
+
+  const crack = c.createBufferSource();
+  crack.buffer = noiseBuffer(kind === 'shotgun' ? 0.32 : 0.18, c.sampleRate);
+  const crackGain = gain(kind === 'pistol' ? 0.26 : 0.38);
+  crackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+  connectChain([crack, highpass(crack, kind === 'shotgun' ? 900 : 1500), crackGain]);
+
+  body.start(t);
+  body.stop(t + 0.45);
+  crack.start(t);
+}
+
+function playBulletHit(heavy = false) {
+  const c = getCtx();
+  const t = c.currentTime;
+  const ns = c.createBufferSource();
+  ns.buffer = noiseBuffer(heavy ? 0.22 : 0.14, c.sampleRate);
+  const g = gain(heavy ? 0.3 : 0.18);
+  g.gain.exponentialRampToValueAtTime(0.001, t + (heavy ? 0.22 : 0.14));
+  connectChain([ns, bandpass(ns, heavy ? 360 : 540, 1.1), g]);
+  ns.start(t);
 }
 
 /* ── Public API ──────────────────────────────────────────────── */
@@ -532,56 +260,43 @@ export function createAudioManager(): AudioManager {
       // Lazily ensure context
       getCtx();
       switch (id) {
-        case 'hammer-impact':
-          playHammerImpact();
-          break;
-        case 'bomb-tick':
-          playBombTick();
-          break;
-        case 'bomb-explosion':
-          playBombExplosion();
-          break;
-        case 'fan-whoosh':
-          playFanWhoosh();
-          break;
         case 'quake-rumble':
           playQuakeRumble();
           break;
-        case 'tornado-whirl':
-          playTornadoWhirl();
-          break;
-        case 'meteor-whoosh':
-          break;
-        case 'meteor-explosion':
-          playMeteorExplosion();
-          break;
-        case 'blackhole-devour':
-          playBlackHoleDevour();
-          break;
-        case 'balloon-inflate':
-          playBalloonInflate();
-          break;
-        case 'balloon-pop':
-          playBalloonPop();
-          break;
-        case 'shockwave-boom':
-          playShockwave();
-          break;
-        case 'wind-gust':
-          playWindGust();
-          break;
         case 'ui-click':
           playUiClick();
+          break;
+        case 'firearm-pistol':
+          playFirearm('pistol');
+          break;
+        case 'firearm-shotgun':
+          playFirearm('shotgun');
+          break;
+        case 'firearm-rifle':
+          playFirearm('rifle');
+          break;
+        case 'bullet-hit-flesh':
+          playBulletHit(false);
+          break;
+        case 'bullet-hit-heavy':
+          playBulletHit(true);
+          break;
+        case 'near-whiff':
+          playToyTone('whiff');
+          break;
+        case 'score-tick':
+          playToyTone('pop');
+          break;
+        case 'level-clear':
+          playToyTone('clear');
           break;
         default:
           break;
       }
     },
     startLoop(id: SoundId): LoopHandle {
+      void id;
       getCtx();
-      if (id === 'tornado-wind') return createTornadoWind();
-      if (id === 'meteor-whoosh') return createMeteorWhoosh();
-      if (id === 'blackhole-ambient') return createBlackHoleAmbient();
       return { stop: () => {}, setIntensity: () => {} };
     },
   };

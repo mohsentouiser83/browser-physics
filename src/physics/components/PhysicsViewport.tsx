@@ -1,316 +1,440 @@
 import {
-  Circle,
-  Pause,
-  Pill,
-  Play,
+  Box,
+  Crosshair,
   RotateCcw,
-  Square,
-  Triangle,
+  Settings,
+  SlidersHorizontal,
+  Trash2,
+  UserPlus,
+  X,
+  type LucideIcon,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { getAudioManager } from '@/audio/audio-manager';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { WEAPON_ORDER, WEAPONS } from '@/game/weapons';
+import { calculateAccuracy } from '@/game/scoring';
 import { useSandboxPhysics } from '@/physics/hooks/useSandboxPhysics';
 import { Button } from '@/shared/components/ui/Button';
-import { Panel } from '@/shared/components/ui/Panel';
-import { useSceneStore } from '@/store/scene-store';
+import { cn } from '@/shared/utils/cn';
+import { useGameStore } from '@/store/game-store';
+import {
+  useSceneStore,
+  type SceneObject,
+  type SceneObjectKind,
+} from '@/store/scene-store';
 import { useUiStore } from '@/store/ui-store';
+import type { WeaponId } from '@/game/game-types';
 
-export function PhysicsViewport() {
-  const audio = getAudioManager();
-  const objects = useSceneStore((state) => state.objects);
-  const balloons = useSceneStore((state) => state.balloons);
-  const gravityScale = useSceneStore((state) => state.gravityScale);
-  const addObject = useSceneStore((state) => state.addObject);
-  const resetScene = useSceneStore((state) => state.resetScene);
-  const setGravityScale = useSceneStore((state) => state.setGravityScale);
+const WEAPON_OBJECT_KIND: Record<WeaponId, SceneObjectKind> = {
+  colt_1911: 'colt',
+  pump_shotgun: 'shotgun',
+  sniper_rifle: 'sniper',
+};
 
-  const activeTool = useUiStore((state) => state.activeTool);
-  const effectPulse = useUiStore((state) => state.effectPulse);
-  const physicsRunning = useUiStore((state) => state.physicsRunning);
-  const selectObject = useUiStore((state) => state.selectObject);
-  const togglePhysics = useUiStore((state) => state.togglePhysics);
+type DrawerCategory = 'stickman' | 'weapons' | 'props' | 'settings';
 
-  // Camera shake state
-  const [shakeOffset, setShakeOffset] = useState({ x: 0, y: 0 });
-  const shakeRef = useRef<{
-    active: boolean;
-    intensity: number;
-    endTime: number;
-    duration: number;
-    offsetX: number;
-    offsetY: number;
-    velocityX: number;
-    velocityY: number;
-  }>({
-    active: false,
-    intensity: 0,
-    endTime: 0,
-    duration: 0,
-    offsetX: 0,
-    offsetY: 0,
-    velocityX: 0,
-    velocityY: 0,
-  });
+type SpawnDrag = {
+  kind: SceneObjectKind;
+  label: string;
+  icon: LucideIcon;
+  x: number;
+  y: number;
+};
 
-  // Screen flash state
-  const [flashOpacity, setFlashOpacity] = useState(0);
-  const [masterVolume, setMasterVolumeState] = useState(audio.masterVolume);
-  const [effectsVolume, setEffectsVolumeState] = useState(audio.effectsVolume);
-  const [uiVolume, setUiVolumeState] = useState(audio.uiVolume);
-  const [muted, setMuted] = useState(audio.muted);
+const bottomCategories: Array<{
+  id: DrawerCategory;
+  label: string;
+  icon: LucideIcon;
+}> = [
+  { id: 'stickman', label: 'Stickman', icon: UserPlus },
+  { id: 'weapons', label: 'Weapons', icon: Crosshair },
+  { id: 'props', label: 'Props', icon: Box },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
 
-  const handleShake = useCallback((intensity: number, duration: number) => {
-    const now = Date.now();
-    shakeRef.current = {
-      active: true,
-      intensity: Math.max(shakeRef.current.intensity, intensity),
-      endTime: now + duration,
-      duration,
-      offsetX: shakeRef.current.offsetX,
-      offsetY: shakeRef.current.offsetY,
-      velocityX:
-        shakeRef.current.velocityX + (Math.random() - 0.5) * intensity * 0.35,
-      velocityY: shakeRef.current.velocityY - intensity * 0.28,
-    };
-  }, []);
-
-  const handleFlash = useCallback(() => {
-    setFlashOpacity(0.6);
-    setTimeout(() => setFlashOpacity(0), 150);
-  }, []);
-
-  const setMasterVolume = useCallback(
-    (value: number) => {
-      audio.setMasterVolume(value);
-      setMasterVolumeState(audio.masterVolume);
-    },
-    [audio],
-  );
-
-  const setEffectsVolume = useCallback(
-    (value: number) => {
-      audio.setEffectsVolume(value);
-      setEffectsVolumeState(audio.effectsVolume);
-    },
-    [audio],
-  );
-
-  const setUiVolume = useCallback(
-    (value: number) => {
-      audio.setUiVolume(value);
-      setUiVolumeState(audio.uiVolume);
-    },
-    [audio],
-  );
-
-  const toggleMute = useCallback(() => {
-    audio.toggleMute();
-    setMuted(audio.muted);
-  }, [audio]);
-
-  // Run shake animation in rAF
-  useEffect(() => {
-    let frame: number;
-    const animate = () => {
-      const shake = shakeRef.current;
-      const now = Date.now();
-      if (shake.active) {
-        if (now > shake.endTime) {
-          shakeRef.current.active = false;
-          shakeRef.current.offsetX = 0;
-          shakeRef.current.offsetY = 0;
-          shakeRef.current.velocityX = 0;
-          shakeRef.current.velocityY = 0;
-          setShakeOffset({ x: 0, y: 0 });
-        } else {
-          const remaining = Math.max(0, shake.endTime - now);
-          const decay = Math.min(1, remaining / Math.max(1, shake.duration));
-          const spring = 0.18;
-          const damping = 0.78;
-          const impulseX =
-            (Math.random() - 0.5) * shake.intensity * 0.12 * decay;
-          const impulseY =
-            (Math.random() - 0.5) * shake.intensity * 0.09 * decay;
-          shake.velocityX += -shake.offsetX * spring + impulseX;
-          shake.velocityY += -shake.offsetY * spring + impulseY;
-          shake.velocityX *= damping;
-          shake.velocityY *= damping;
-          shake.offsetX += shake.velocityX;
-          shake.offsetY += shake.velocityY;
-          setShakeOffset({
-            x: shake.offsetX,
-            y: shake.offsetY,
-          });
-        }
-      }
-      frame = requestAnimationFrame(animate);
-    };
-    frame = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frame);
-  }, []);
-
+const PhysicsStage = memo(function PhysicsStage({
+  effectPulse,
+  enabled,
+  gravityScale,
+  objects,
+  selectObject,
+  shakeClass,
+  flashKey,
+  onShake,
+  onFlash,
+}: {
+  effectPulse: ReturnType<typeof useUiStore.getState>['effectPulse'];
+  enabled: boolean;
+  gravityScale: number;
+  objects: SceneObject[];
+  selectObject: (objectId: string | null) => void;
+  shakeClass: string;
+  flashKey: number;
+  onShake: (intensity: number, duration: number) => void;
+  onFlash: () => void;
+}) {
   const { hostRef } = useSandboxPhysics({
-    activeTool,
     effectPulse,
-    enabled: physicsRunning,
+    enabled,
     gravityScale,
     objects,
-    balloons,
     selectObject,
-    onShake: handleShake,
-    onFlash: handleFlash,
+    onShake,
+    onFlash,
   });
 
   return (
-    <div className="grid h-full min-h-0 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_19rem]">
-      <Panel className="relative h-full min-h-[40rem] overflow-hidden p-0">
-        <div className="absolute inset-0 bg-[linear-gradient(rgba(122,140,168,0.12)_1px,transparent_1px),linear-gradient(90deg,rgba(122,140,168,0.12)_1px,transparent_1px)] bg-[size:40px_40px]" />
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(95,111,255,0.1),transparent_28%)]" />
+    <section
+      className={cn('stage-shell relative h-full min-h-0 overflow-hidden', shakeClass)}
+    >
+      <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.055)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.055)_1px,transparent_1px)] bg-[size:56px_56px]" />
+      <div className="absolute inset-x-0 top-0 h-48 bg-[radial-gradient(circle_at_top,rgba(242,196,126,0.2),transparent_66%)]" />
+      <div className="absolute inset-x-0 bottom-0 h-52 bg-[linear-gradient(180deg,transparent,rgba(7,10,16,0.58))]" />
+      <div
+        key={flashKey}
+        className="pointer-events-none absolute inset-0 z-20 animate-[stage-flash_180ms_ease-out] bg-white/0"
+      />
+      <div className="relative h-full min-h-0 overflow-hidden">
+        <div ref={hostRef} className="relative h-full min-h-0 overflow-hidden" />
+      </div>
+    </section>
+  );
+});
 
-        {/* Camera shake wrapper */}
-        <div
-          className="relative h-full min-h-[40rem] overflow-hidden transition-transform"
-          style={{
-            transform: `translate(${shakeOffset.x}px, ${shakeOffset.y}px)`,
-          }}
-        >
-          <div
-            ref={hostRef}
-            className="relative h-full min-h-[40rem] overflow-hidden"
-          />
-        </div>
+function CategoryButton({
+  active,
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className={cn('sandbox-toolbar-button', active && 'sandbox-toolbar-button-active')}
+    >
+      <Icon size={18} />
+      <span>{label}</span>
+    </button>
+  );
+}
 
-        {/* Screen flash overlay */}
-        <div
-          className="pointer-events-none absolute inset-0 z-30 transition-opacity duration-150"
-          style={{
-            backgroundColor: 'rgba(255, 247, 237, 0.8)',
-            opacity: flashOpacity,
-          }}
+function SpawnTile({
+  icon: Icon,
+  label,
+  detail,
+  onPointerDown,
+  disabled = false,
+}: {
+  icon: LucideIcon;
+  label: string;
+  detail: string;
+  onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onPointerDown={disabled ? undefined : onPointerDown}
+      className={cn('spawn-tile', disabled && 'cursor-not-allowed opacity-45')}
+    >
+      <span className="spawn-tile-icon">
+        <Icon size={18} />
+      </span>
+      <span className="min-w-0 text-left">
+        <span className="block truncate text-sm font-semibold text-white">{label}</span>
+        <span className="block truncate text-xs text-white/48">{detail}</span>
+      </span>
+    </button>
+  );
+}
+
+export function PhysicsViewport() {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const gravityScale = useSceneStore((state) => state.gravityScale);
+  const objects = useSceneStore((state) => state.objects);
+  const addObject = useSceneStore((state) => state.addObject);
+
+  const effectPulse = useUiStore((state) => state.effectPulse);
+  const physicsRunning = useUiStore((state) => state.physicsRunning);
+  const selectObject = useUiStore((state) => state.selectObject);
+
+  const score = useGameStore((state) => state.score);
+  const shotsFired = useGameStore((state) => state.shotsFired);
+  const humanHits = useGameStore((state) => state.humanHits);
+  const fpsDebug = useGameStore((state) => state.fpsDebug);
+  const setActiveWeapon = useGameStore((state) => state.setActiveWeapon);
+  const resetSandbox = useGameStore((state) => state.resetSandbox);
+  const clearSandbox = useGameStore((state) => state.clearSandbox);
+  const toggleFpsDebug = useGameStore((state) => state.toggleFpsDebug);
+
+  const [activeDrawer, setActiveDrawer] = useState<DrawerCategory | null>(null);
+  const [spawnDrag, setSpawnDrag] = useState<SpawnDrag | null>(null);
+  const [shakeClass, setShakeClass] = useState('');
+  const [flashKey, setFlashKey] = useState(0);
+  const shakeTimerRef = useRef<number | null>(null);
+
+  const accuracy = calculateAccuracy(humanHits, shotsFired);
+
+  const onShake = useCallback((intensity: number, duration: number) => {
+    setShakeClass(intensity >= 4 ? 'stage-hit-shake-heavy' : 'stage-hit-shake');
+    if (shakeTimerRef.current) {
+      window.clearTimeout(shakeTimerRef.current);
+    }
+    shakeTimerRef.current = window.setTimeout(() => setShakeClass(''), duration);
+  }, []);
+
+  const onFlash = useCallback(() => {
+    setFlashKey((value) => value + 1);
+  }, []);
+
+  const startSpawnDrag = useCallback(
+    (
+      event: React.PointerEvent<HTMLButtonElement>,
+      kind: SceneObjectKind,
+      label: string,
+      icon: LucideIcon,
+      weaponId?: WeaponId,
+    ) => {
+      event.preventDefault();
+      if (weaponId) {
+        setActiveWeapon(weaponId);
+      }
+      setSpawnDrag({
+        kind,
+        label,
+        icon,
+        x: event.clientX,
+        y: event.clientY,
+      });
+    },
+    [setActiveWeapon],
+  );
+
+  useEffect(() => {
+    if (!spawnDrag) {
+      return;
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      setSpawnDrag((current) =>
+        current ? { ...current, x: event.clientX, y: event.clientY } : current,
+      );
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const stage = stageRef.current;
+      if (stage) {
+        const rect = stage.getBoundingClientRect();
+        const inside =
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom;
+        if (inside) {
+          addObject(
+            spawnDrag.kind,
+            event.clientX - rect.left,
+            event.clientY - rect.top,
+          );
+          setActiveDrawer(null);
+        }
+      }
+      setSpawnDrag(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [addObject, spawnDrag]);
+
+  useEffect(() => {
+    if (!activeDrawer) {
+      return;
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveDrawer(null);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeDrawer]);
+
+  return (
+    <div className="relative h-screen overflow-hidden p-2 sm:p-3">
+      <div ref={stageRef} className="h-full min-h-0">
+        <PhysicsStage
+          effectPulse={effectPulse}
+          enabled={physicsRunning}
+          gravityScale={gravityScale}
+          objects={objects}
+          selectObject={selectObject}
+          shakeClass={shakeClass}
+          flashKey={flashKey}
+          onShake={onShake}
+          onFlash={onFlash}
         />
-      </Panel>
-      <Panel className="panel-grid h-full content-start">
-        <div>
-          <p className="section-label">Realism First</p>
-          <h2 className="text-primary mt-2 text-lg font-semibold">
-            Physics laboratory
-          </h2>
-          <p className="text-secondary mt-2 text-sm">
-            Every interaction should read as believable mass, drag, momentum,
-            collision, and aftermath.
-          </p>
-        </div>
-        <div className="border-border rounded-2xl border bg-slate-50/70 px-3 py-3">
-          <div className="text-secondary mb-2 flex items-center justify-between text-sm">
-            <span>Gravity</span>
-            <span>{gravityScale.toFixed(2)}</span>
-          </div>
-          <input
-            aria-label="Gravity"
-            className="w-full accent-indigo-500"
-            type="range"
-            min="0"
-            max="1.5"
-            step="0.05"
-            value={gravityScale}
-            onChange={(event) => setGravityScale(Number(event.target.value))}
-          />
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <Button onClick={() => addObject('rectangle')}>
-            <Square size={16} />
-            Box
-          </Button>
-          <Button onClick={() => addObject('circle')}>
-            <Circle size={16} />
-            Ball
-          </Button>
-          <Button onClick={() => addObject('triangle')}>
-            <Triangle size={16} />
-            Triangle
-          </Button>
-          <Button onClick={() => addObject('pill')}>
-            <Pill size={16} />
-            Pill
-          </Button>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <Button onClick={togglePhysics}>
-            {physicsRunning ? <Pause size={16} /> : <Play size={16} />}
-            {physicsRunning ? 'Pause' : 'Resume'}
-          </Button>
-          <Button onClick={resetScene}>
-            <RotateCcw size={16} />
-            Reset
-          </Button>
-        </div>
-        <div className="border-border text-secondary rounded-2xl border bg-slate-50/70 px-3 py-2.5 text-sm">
-          {`Tool: ${activeTool}`}
-        </div>
+      </div>
 
-        <div className="border-border rounded-2xl border bg-slate-50/70 px-3 py-3">
-          <div className="mb-3 flex items-center justify-between">
-            <p className="text-primary text-sm font-medium">Audio</p>
-            <Button className="px-2 py-1 text-xs" onClick={toggleMute}>
-              {muted ? 'Unmute' : 'Mute'}
-            </Button>
-          </div>
-          <div className="text-secondary space-y-3 text-sm">
-            <label className="block">
-              <div className="mb-1 flex items-center justify-between">
-                <span>Master</span>
-                <span>{Math.round(masterVolume * 100)}%</span>
-              </div>
-              <input
-                aria-label="Master volume"
-                className="w-full accent-indigo-500"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={masterVolume}
-                onChange={(event) =>
-                  setMasterVolume(Number(event.target.value))
-                }
-              />
-            </label>
-            <label className="block">
-              <div className="mb-1 flex items-center justify-between">
-                <span>Effects</span>
-                <span>{Math.round(effectsVolume * 100)}%</span>
-              </div>
-              <input
-                aria-label="Effects volume"
-                className="w-full accent-indigo-500"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={effectsVolume}
-                onChange={(event) =>
-                  setEffectsVolume(Number(event.target.value))
-                }
-              />
-            </label>
-            <label className="block">
-              <div className="mb-1 flex items-center justify-between">
-                <span>UI</span>
-                <span>{Math.round(uiVolume * 100)}%</span>
-              </div>
-              <input
-                aria-label="UI volume"
-                className="w-full accent-indigo-500"
-                type="range"
-                min="0"
-                max="1"
-                step="0.01"
-                value={uiVolume}
-                onChange={(event) => setUiVolume(Number(event.target.value))}
-              />
-            </label>
-          </div>
+      <div className="pointer-events-none absolute top-5 left-5 z-30">
+        <div className="minimal-hud-panel">
+          <p className="section-label">Score</p>
+          <p className="text-2xl font-black text-amber-200">{score.toLocaleString()}</p>
         </div>
-      </Panel>
+      </div>
+
+      <div className="pointer-events-none absolute top-5 right-5 z-30 flex gap-2">
+        <div className="minimal-hud-panel text-right">
+          <p className="section-label">Accuracy</p>
+          <p className="text-lg font-black text-cyan-100">{accuracy}%</p>
+        </div>
+        {fpsDebug && (
+          <div className="minimal-hud-panel text-right">
+            <p className="section-label">Shots</p>
+            <p className="text-lg font-black text-white">{shotsFired}</p>
+          </div>
+        )}
+      </div>
+
+      {activeDrawer && (
+        <>
+          <button
+            type="button"
+            aria-label="Close item drawer"
+            className="absolute inset-0 z-[35] cursor-default bg-transparent"
+            onClick={() => setActiveDrawer(null)}
+          />
+          <div className="absolute inset-x-0 bottom-24 z-40 flex justify-center px-3">
+            <div className="bottom-sheet" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-4 flex items-center justify-between gap-4">
+              <div>
+                <p className="section-label">{activeDrawer}</p>
+                <h2 className="text-lg font-black text-white">
+                  {activeDrawer === 'stickman'
+                    ? 'Stickman'
+                    : activeDrawer === 'weapons'
+                      ? 'Weapons'
+                      : activeDrawer === 'props'
+                        ? 'Props'
+                        : 'Settings'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                className="icon-button"
+                onClick={() => setActiveDrawer(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {activeDrawer === 'stickman' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <SpawnTile
+                  icon={UserPlus}
+                  label="Stickman"
+                  detail="Drag into the sandbox"
+                  onPointerDown={(event) =>
+                    startSpawnDrag(event, 'dummy', 'Stickman', UserPlus)
+                  }
+                />
+              </div>
+            )}
+
+            {activeDrawer === 'weapons' && (
+              <div className="grid gap-3 sm:grid-cols-3">
+                {WEAPON_ORDER.map((weaponId) => {
+                  const weapon = WEAPONS[weaponId];
+                  return (
+                    <SpawnTile
+                      key={weaponId}
+                      icon={Crosshair}
+                      label={weapon.label}
+                      detail={`${weapon.firearmClass} · ${weapon.damage} dmg`}
+                      onPointerDown={(event) =>
+                        startSpawnDrag(
+                          event,
+                          WEAPON_OBJECT_KIND[weaponId],
+                          weapon.label,
+                          Crosshair,
+                          weaponId,
+                        )
+                      }
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {activeDrawer === 'props' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <SpawnTile icon={Box} label="Props" detail="Coming later" disabled />
+              </div>
+            )}
+
+            {activeDrawer === 'settings' && (
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Button onClick={resetSandbox}>
+                  <RotateCcw size={16} />
+                  Reset
+                </Button>
+                <Button onClick={clearSandbox}>
+                  <Trash2 size={16} />
+                  Clear
+                </Button>
+                <Button
+                  variant={fpsDebug ? 'primary' : 'secondary'}
+                  onClick={toggleFpsDebug}
+                >
+                  <SlidersHorizontal size={16} />
+                  {fpsDebug ? 'Debug On' : 'Debug Off'}
+                </Button>
+              </div>
+            )}
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="absolute inset-x-0 bottom-5 z-50 flex justify-center px-3">
+        <div className="sandbox-toolbar">
+          {bottomCategories.map(({ id, label, icon }) => (
+            <CategoryButton
+              key={id}
+              active={activeDrawer === id}
+              icon={icon}
+              label={label}
+              onClick={() => setActiveDrawer((current) => (current === id ? null : id))}
+            />
+          ))}
+        </div>
+      </div>
+
+      {spawnDrag && (
+        <div
+          className="spawn-drag-ghost"
+          style={{ transform: `translate3d(${spawnDrag.x}px, ${spawnDrag.y}px, 0)` }}
+        >
+          {(() => {
+            const Icon = spawnDrag.icon;
+            return <Icon size={18} />;
+          })()}
+          <span>{spawnDrag.label}</span>
+        </div>
+      )}
     </div>
   );
 }

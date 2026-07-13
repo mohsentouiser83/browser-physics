@@ -2,12 +2,10 @@ import type { Body as MatterBody } from 'matter-js';
 import type { SceneObjectKind } from '@/store/scene-store';
 
 const AIR_RESISTANCE_BY_KIND: Partial<Record<SceneObjectKind, number>> = {
-  rectangle: 0.018,
-  circle: 0.008,
-  triangle: 0.022,
-  pill: 0.016,
-  bomb: 0.019,
-  fan: 0.024,
+  dummy: 0.026,
+  colt: 0.012,
+  shotgun: 0.016,
+  sniper: 0.02,
 };
 
 export function getAirResistanceForKind(kind: SceneObjectKind) {

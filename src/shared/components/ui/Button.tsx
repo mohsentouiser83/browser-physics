@@ -1,6 +1,5 @@
 import { motion } from 'framer-motion';
 import type { HTMLMotionProps } from 'framer-motion';
-import { getAudioManager } from '@/audio/audio-manager';
 import { cn } from '@/shared/utils/cn';
 
 type ButtonProps = HTMLMotionProps<'button'> & {
@@ -25,12 +24,7 @@ export function Button({
           : 'border-border bg-white/[0.03] text-secondary hover:bg-white/[0.06] hover:text-primary',
         className,
       )}
-      onClick={(event) => {
-        if (!props.disabled) {
-          getAudioManager().play('ui-click');
-        }
-        onClick?.(event);
-      }}
+      onClick={onClick}
       {...props}
     >
       {children}

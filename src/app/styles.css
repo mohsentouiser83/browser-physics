@@ -1,20 +1,20 @@
 @import 'tailwindcss';
 
 @theme {
-  --color-app: #f4f6fb;
-  --color-surface: rgba(255, 255, 255, 0.82);
-  --color-surface-strong: rgba(255, 255, 255, 0.94);
-  --color-surface-soft: rgba(244, 247, 252, 0.72);
-  --color-border: rgba(125, 140, 170, 0.18);
-  --color-border-strong: rgba(125, 140, 170, 0.28);
-  --color-primary: rgba(24, 31, 47, 0.96);
-  --color-secondary: rgba(69, 83, 110, 0.78);
-  --color-muted: rgba(108, 120, 147, 0.82);
-  --color-accent: #5f6fff;
-  --color-accent-soft: rgba(95, 111, 255, 0.16);
-  --shadow-soft: 0 18px 48px rgba(98, 112, 143, 0.18);
-  --radius-panel: 1.4rem;
-  --font-sans: 'Inter', 'SF Pro Display', 'SF Pro Text', 'Segoe UI', sans-serif;
+  --color-app: #0a0e14;
+  --color-surface: rgba(20, 25, 34, 0.72);
+  --color-surface-strong: rgba(26, 32, 44, 0.88);
+  --color-surface-soft: rgba(255, 255, 255, 0.04);
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+  --color-primary: rgba(245, 247, 250, 0.96);
+  --color-secondary: rgba(212, 217, 225, 0.72);
+  --color-muted: rgba(166, 174, 186, 0.82);
+  --color-accent: #e6a84f;
+  --color-accent-soft: rgba(230, 168, 79, 0.16);
+  --shadow-soft: 0 24px 80px rgba(0, 0, 0, 0.34);
+  --radius-panel: 1.5rem;
+  --font-sans: 'Avenir Next', 'Segoe UI', 'Helvetica Neue', sans-serif;
 }
 
 @layer base {
@@ -29,6 +29,10 @@
   body {
     @apply min-h-screen bg-app text-primary;
     font-feature-settings: 'ss01' on, 'cv02' on, 'cv03' on, 'cv04' on;
+  }
+
+  #root {
+    @apply h-screen;
   }
 
   button,
@@ -55,36 +59,83 @@
     @apply text-[11px] font-medium uppercase tracking-[0.18em] text-muted;
   }
 
-  .tool-button {
-    @apply relative flex h-11 w-11 items-center justify-center rounded-2xl border border-border bg-white/80 text-muted transition-all hover:-translate-y-0.5 hover:border-border-strong hover:bg-white hover:text-primary;
+  .stage-shell {
+    @apply rounded-[1.5rem] border border-white/8 bg-[linear-gradient(180deg,rgba(33,39,51,0.92),rgba(12,15,20,0.96))] shadow-[0_28px_90px_rgba(0,0,0,0.4)];
   }
 
-  .tool-button-large {
-    @apply h-[3.25rem] w-[3.25rem] rounded-[1.15rem];
+  .minimal-hud-panel {
+    @apply rounded-2xl border border-white/10 bg-slate-950/58 px-4 py-3 shadow-[0_18px_50px_rgba(0,0,0,0.24)] backdrop-blur-xl;
   }
 
-  .tool-button-active {
-    @apply border-accent/30 bg-accent-soft text-primary shadow-[0_14px_28px_rgba(95,111,255,0.14)];
+  .sandbox-toolbar {
+    @apply flex max-w-[calc(100vw-1.5rem)] items-center gap-1 rounded-2xl border border-white/12 bg-slate-950/72 p-1.5 shadow-[0_20px_70px_rgba(0,0,0,0.36)] backdrop-blur-2xl;
   }
 
-  .tool-tip {
-    @apply pointer-events-none absolute left-[calc(100%+0.75rem)] top-1/2 -translate-y-1/2 rounded-xl border border-border bg-white px-2.5 py-1.5 text-xs font-medium text-primary opacity-0 shadow-[0_12px_30px_rgba(98,112,143,0.16)] transition-opacity duration-150 group-hover:opacity-100;
+  .sandbox-toolbar-button {
+    @apply flex h-12 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-white/68 transition-all hover:bg-white/10 hover:text-white sm:px-4;
   }
 
-  /* Tool-specific active colours */
-  .tool-button-active-tornado {
-    @apply border-slate-400/30 bg-slate-100/60 text-slate-700 shadow-[0_14px_28px_rgba(100,116,139,0.18)];
+  .sandbox-toolbar-button-active {
+    @apply bg-amber-200/18 text-amber-100 shadow-[0_12px_28px_rgba(245,158,11,0.16)];
   }
 
-  .tool-button-active-meteor {
-    @apply border-orange-400/30 bg-orange-50/60 text-orange-700 shadow-[0_14px_28px_rgba(249,115,22,0.18)];
+  .bottom-sheet {
+    @apply w-full max-w-3xl rounded-2xl border border-white/12 bg-slate-950/82 p-4 shadow-[0_24px_90px_rgba(0,0,0,0.45)] backdrop-blur-2xl;
+    animation: bottom-sheet-enter 180ms ease-out;
   }
 
-  .tool-button-active-blackhole {
-    @apply border-purple-400/30 bg-purple-50/60 text-purple-700 shadow-[0_14px_28px_rgba(168,85,247,0.18)];
+  .spawn-tile {
+    @apply flex min-h-16 items-center gap-3 rounded-xl border border-white/10 bg-white/6 px-3 py-3 text-left transition-all hover:-translate-y-0.5 hover:border-amber-200/32 hover:bg-white/10;
+    touch-action: none;
   }
 
-  .tool-button-active-balloon {
-    @apply border-pink-400/30 bg-pink-50/60 text-pink-700 shadow-[0_14px_28px_rgba(236,72,153,0.18)];
+  .spawn-tile-icon {
+    @apply flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-black/22 text-amber-100;
+  }
+
+  .icon-button {
+    @apply flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/6 text-white/70 transition-all hover:bg-white/12 hover:text-white;
+  }
+
+  .spawn-drag-ghost {
+    @apply pointer-events-none fixed left-0 top-0 z-[70] flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border border-amber-200/35 bg-slate-950/86 px-3 py-2 text-sm font-semibold text-white shadow-[0_20px_50px_rgba(0,0,0,0.42)] backdrop-blur-xl;
+  }
+
+  .stage-hit-shake {
+    animation: stage-shake 140ms ease-out;
+  }
+
+  .stage-hit-shake-heavy {
+    animation: stage-shake-heavy 180ms ease-out;
+  }
+}
+
+@keyframes stage-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25% { transform: translate3d(2px, -1px, 0); }
+  55% { transform: translate3d(-2px, 1px, 0); }
+  78% { transform: translate3d(1px, 1px, 0); }
+}
+
+@keyframes stage-shake-heavy {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(5px, -3px, 0); }
+  45% { transform: translate3d(-5px, 2px, 0); }
+  70% { transform: translate3d(3px, 3px, 0); }
+}
+
+@keyframes stage-flash {
+  0% { background-color: rgba(255, 255, 255, 0.32); }
+  100% { background-color: rgba(255, 255, 255, 0); }
+}
+
+@keyframes bottom-sheet-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
   }
 }
