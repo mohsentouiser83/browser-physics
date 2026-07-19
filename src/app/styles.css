@@ -24,11 +24,17 @@
 
   html {
     color-scheme: light;
+    overflow: hidden;
   }
 
   body {
-    @apply min-h-screen bg-app text-primary;
-    font-feature-settings: 'ss01' on, 'cv02' on, 'cv03' on, 'cv04' on;
+    @apply bg-app text-primary min-h-screen;
+    font-feature-settings:
+      'ss01' on,
+      'cv02' on,
+      'cv03' on,
+      'cv04' on;
+    overflow: hidden;
   }
 
   #root {
@@ -48,7 +54,7 @@
 
 @layer components {
   .glass-panel {
-    @apply rounded-[var(--radius-panel)] border border-border bg-surface shadow-[var(--shadow-soft)] backdrop-blur-2xl;
+    @apply border-border bg-surface rounded-[var(--radius-panel)] border shadow-[var(--shadow-soft)] backdrop-blur-2xl;
   }
 
   .panel-grid {
@@ -56,7 +62,7 @@
   }
 
   .section-label {
-    @apply text-[11px] font-medium uppercase tracking-[0.18em] text-muted;
+    @apply text-muted text-[11px] font-medium tracking-[0.18em] uppercase;
   }
 
   .stage-shell {
@@ -68,20 +74,33 @@
   }
 
   .sandbox-toolbar {
-    @apply flex max-w-[calc(100vw-1.5rem)] items-center gap-1 rounded-2xl border border-white/12 bg-slate-950/72 p-1.5 shadow-[0_20px_70px_rgba(0,0,0,0.36)] backdrop-blur-2xl;
+    @apply flex w-full max-w-[calc(100vw-1.5rem)] items-center justify-between gap-1 rounded-2xl border border-white/12 bg-slate-950/72 p-1.5 shadow-[0_20px_70px_rgba(0,0,0,0.36)] backdrop-blur-2xl sm:w-auto;
   }
 
   .sandbox-toolbar-button {
-    @apply flex h-12 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-white/68 transition-all hover:bg-white/10 hover:text-white sm:px-4;
+    @apply flex h-11 w-11 shrink-0 items-center justify-center gap-2 rounded-xl px-0 text-sm font-semibold text-white/68 transition-all hover:bg-white/10 hover:text-white sm:w-auto sm:px-4;
   }
 
   .sandbox-toolbar-button-active {
     @apply bg-amber-200/18 text-amber-100 shadow-[0_12px_28px_rgba(245,158,11,0.16)];
   }
 
+  .sandbox-toolbar-collapse,
+  .sandbox-toolbar-fab {
+    @apply flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/6 text-white/70 transition-all hover:bg-white/12 hover:text-white;
+  }
+
+  .sandbox-toolbar-fab {
+    @apply rounded-2xl bg-slate-950/72 shadow-[0_16px_44px_rgba(0,0,0,0.34)] backdrop-blur-2xl;
+  }
+
   .bottom-sheet {
-    @apply w-full max-w-3xl rounded-2xl border border-white/12 bg-slate-950/82 p-4 shadow-[0_24px_90px_rgba(0,0,0,0.45)] backdrop-blur-2xl;
+    @apply max-h-[calc(100vh-8.75rem)] w-full max-w-3xl overflow-y-auto rounded-2xl border border-white/12 bg-slate-950/82 p-4 shadow-[0_24px_90px_rgba(0,0,0,0.45)] backdrop-blur-2xl;
     animation: bottom-sheet-enter 180ms ease-out;
+  }
+
+  .inspector-panel {
+    @apply absolute right-3 bottom-24 z-40 w-[min(22rem,calc(100vw-1.5rem))] sm:top-28 sm:right-5 sm:bottom-auto;
   }
 
   .spawn-tile {
@@ -98,7 +117,7 @@
   }
 
   .spawn-drag-ghost {
-    @apply pointer-events-none fixed left-0 top-0 z-[70] flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border border-amber-200/35 bg-slate-950/86 px-3 py-2 text-sm font-semibold text-white shadow-[0_20px_50px_rgba(0,0,0,0.42)] backdrop-blur-xl;
+    @apply pointer-events-none fixed top-0 left-0 z-[70] flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border border-amber-200/35 bg-slate-950/86 px-3 py-2 text-sm font-semibold text-white shadow-[0_20px_50px_rgba(0,0,0,0.42)] backdrop-blur-xl;
   }
 
   .stage-hit-shake {
@@ -111,22 +130,44 @@
 }
 
 @keyframes stage-shake {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  25% { transform: translate3d(2px, -1px, 0); }
-  55% { transform: translate3d(-2px, 1px, 0); }
-  78% { transform: translate3d(1px, 1px, 0); }
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(2px, -1px, 0);
+  }
+  55% {
+    transform: translate3d(-2px, 1px, 0);
+  }
+  78% {
+    transform: translate3d(1px, 1px, 0);
+  }
 }
 
 @keyframes stage-shake-heavy {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  20% { transform: translate3d(5px, -3px, 0); }
-  45% { transform: translate3d(-5px, 2px, 0); }
-  70% { transform: translate3d(3px, 3px, 0); }
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(5px, -3px, 0);
+  }
+  45% {
+    transform: translate3d(-5px, 2px, 0);
+  }
+  70% {
+    transform: translate3d(3px, 3px, 0);
+  }
 }
 
 @keyframes stage-flash {
-  0% { background-color: rgba(255, 255, 255, 0.32); }
-  100% { background-color: rgba(255, 255, 255, 0); }
+  0% {
+    background-color: rgba(255, 255, 255, 0.32);
+  }
+  100% {
+    background-color: rgba(255, 255, 255, 0);
+  }
 }
 
 @keyframes bottom-sheet-enter {

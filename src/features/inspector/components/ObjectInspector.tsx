@@ -1,3 +1,4 @@
+import { Lock, Unlock } from 'lucide-react';
 import { useRef } from 'react';
 import { MATERIAL_PRESETS, type MaterialKind } from '@/physics/lib/materials';
 import { Button } from '@/shared/components/ui/Button';
@@ -36,36 +37,40 @@ export function ObjectInspector() {
 
   if (!object) {
     return (
-      <div className="border-border rounded-2xl border bg-slate-50/70 px-3 py-3">
-        <p className="text-primary text-sm font-medium">Inspector</p>
-        <p className="text-secondary mt-2 text-sm">
-          Select a body in the sandbox to edit its material and physical response.
+      <div className="rounded-2xl border border-white/10 bg-slate-950/82 px-3 py-3 shadow-[0_20px_70px_rgba(0,0,0,0.32)] backdrop-blur-2xl">
+        <p className="text-sm font-semibold text-white">Inspector</p>
+        <p className="mt-2 text-sm text-white/60">
+          Select a body in the sandbox to edit its material and physical
+          response.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="border-border rounded-2xl border bg-slate-50/70 px-3 py-3">
+    <div className="rounded-2xl border border-white/10 bg-slate-950/82 px-3 py-3 shadow-[0_20px_70px_rgba(0,0,0,0.32)] backdrop-blur-2xl">
       <div className="mb-3 flex items-start justify-between gap-3">
-        <div>
-          <p className="text-primary text-sm font-medium">{object.label}</p>
-          <p className="text-secondary text-xs">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-white">
+            {object.label}
+          </p>
+          <p className="text-xs text-white/55">
             {object.kind} • mass {object.mass.toFixed(2)}
           </p>
         </div>
         <Button
-          className="px-2 py-1 text-xs"
+          aria-label={object.locked ? 'Unlock object' : 'Lock object'}
+          className="h-9 w-9 shrink-0 px-0 py-0"
           onClick={() => updateObject(object.id, { locked: !object.locked })}
         >
-          {object.locked ? 'Unlock' : 'Lock'}
+          {object.locked ? <Unlock size={16} /> : <Lock size={16} />}
         </Button>
       </div>
 
       <label className="mb-3 block">
-        <span className="text-secondary mb-1 block text-sm">Material</span>
+        <span className="mb-1 block text-sm text-white/64">Material</span>
         <select
-          className="border-border text-primary w-full rounded-xl border bg-white px-3 py-2 text-sm"
+          className="w-full rounded-xl border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white"
           value={object.material}
           onChange={(event) =>
             setObjectMaterial(object.id, event.target.value as MaterialKind)
@@ -80,7 +85,7 @@ export function ObjectInspector() {
       </label>
 
       <label className="mb-3 block">
-        <div className="text-secondary mb-1 flex items-center justify-between text-sm">
+        <div className="mb-1 flex items-center justify-between text-sm text-white/64">
           <span>Friction</span>
           <span>{object.friction.toFixed(2)}</span>
         </div>
@@ -102,7 +107,7 @@ export function ObjectInspector() {
       </label>
 
       <label className="mb-3 block">
-        <div className="text-secondary mb-1 flex items-center justify-between text-sm">
+        <div className="mb-1 flex items-center justify-between text-sm text-white/64">
           <span>Bounce</span>
           <span>{object.restitution.toFixed(2)}</span>
         </div>
@@ -124,7 +129,7 @@ export function ObjectInspector() {
       </label>
 
       <label className="mb-3 block">
-        <div className="text-secondary mb-1 flex items-center justify-between text-sm">
+        <div className="mb-1 flex items-center justify-between text-sm text-white/64">
           <span>Density</span>
           <span>{object.density.toFixed(4)}</span>
         </div>
@@ -145,7 +150,7 @@ export function ObjectInspector() {
         />
       </label>
 
-      <label className="flex items-center justify-between text-sm text-secondary">
+      <label className="flex items-center justify-between text-sm text-white/64">
         <span>Breakable</span>
         <input
           className="accent-indigo-500"

@@ -6,7 +6,6 @@ import {
   Engine,
   Events,
   Mouse,
-  MouseConstraint,
   Query,
   Render,
   Runner,
@@ -14,18 +13,31 @@ import {
   type Body as MatterBody,
 } from 'matter-js';
 import { useEffect, useRef, type MutableRefObject } from 'react';
+import { getAirResistanceForKind } from '@/physics/lib/material-response';
 import {
-  getAirResistanceForKind,
-} from '@/physics/lib/material-response';
+  DUMMY_PART_LABEL,
+  findObjectForBodyLabel,
+} from '@/physics/lib/body-labels';
+import {
+  clampVector,
+  findInteractableTarget,
+  getCanvasPoint,
+  wakeAndStabilizeBody,
+  type HeldObject,
+  type InteractableTarget,
+} from '@/physics/lib/interaction';
+import { serializeScene } from '@/physics/lib/scene-serialization';
 import { WEAPONS } from '@/game/weapons';
-import {
-  useSceneStore,
-  type SceneObject,
-} from '@/store/scene-store';
+import { useSceneStore, type SceneObject } from '@/store/scene-store';
 import { useGameStore } from '@/store/game-store';
-import { type EffectPulse } from '@/store/ui-store';
+import { useUiStore, type EffectPulse } from '@/store/ui-store';
 import { getAudioManager, type AudioManager } from '@/audio/audio-manager';
-import type { BodyPartId, WeaponDefinition, WeaponId, ShotOutcome } from '@/game/game-types';
+import type {
+  BodyPartId,
+  WeaponDefinition,
+  WeaponId,
+  ShotOutcome,
+} from '@/game/game-types';
 
 type GunshotTrace = {
   id: string;
@@ -206,8 +218,9 @@ type TimedEffect = {
 };
 
 const WALL = 128;
+const HELD_BODY_LERP = 0.42;
+const HELD_MAX_SPEED = 30;
 
-const DUMMY_PART_LABEL = '::';
 const PRESENTATION_ENABLED = true;
 const MAX_BULLETS = 80;
 const MAX_BLOOD_PARTICLES = 420;
@@ -238,36 +251,6 @@ declare global {
   }
 }
 
-function serializeScene() {
-  const scene = useSceneStore.getState();
-  return JSON.stringify({
-    coordinateSystem: 'origin: top-left, +x right, +y down',
-    gravityScale: scene.gravityScale,
-    objectCount: scene.objects.length,
-    objects: scene.objects.map((object) => ({
-      id: object.id,
-      kind: object.kind,
-      x: Number(object.x.toFixed(1)),
-      y: Number(object.y.toFixed(1)),
-      vx: Number(object.vx.toFixed(2)),
-      vy: Number(object.vy.toFixed(2)),
-      angle: Number(object.angle.toFixed(2)),
-      mass: Number(object.mass.toFixed(2)),
-      locked: object.locked,
-    })),
-  });
-}
-
-function getParentObjectId(label: string) {
-  const separatorIndex = label.indexOf(DUMMY_PART_LABEL);
-  return separatorIndex === -1 ? label : label.slice(0, separatorIndex);
-}
-
-function findObjectForBodyLabel(objects: SceneObject[], label: string) {
-  const objectId = getParentObjectId(label);
-  return objects.find((entry) => entry.id === objectId);
-}
-
 function isWeaponObjectKind(kind: SceneObject['kind']) {
   return kind === 'colt' || kind === 'shotgun' || kind === 'sniper';
 }
@@ -281,36 +264,19 @@ function getWeaponIdForObjectKind(kind: SceneObject['kind']): WeaponId | null {
 
 function getWeaponMuzzle(body: MatterBody, object: SceneObject) {
   const forward = Vector.rotate({ x: 1, y: 0 }, body.angle);
-  const muzzleOffset = object.width / 2 + (object.kind === 'sniper' ? 18 : object.kind === 'shotgun' ? 12 : 10);
+  const muzzleOffset =
+    object.width / 2 +
+    (object.kind === 'sniper' ? 18 : object.kind === 'shotgun' ? 12 : 10);
   return Vector.add(body.position, Vector.mult(forward, muzzleOffset));
 }
 
 function aimWeaponAtPoint(body: MatterBody, point: Vector) {
-  const angle = Math.atan2(point.y - body.position.y, point.x - body.position.x);
+  const angle = Math.atan2(
+    point.y - body.position.y,
+    point.x - body.position.x,
+  );
   Body.setAngle(body, angle);
   Body.setAngularVelocity(body, 0);
-}
-
-function findWeaponBodyForShot(
-  point: Vector,
-  bodies: Map<string, MatterBody>,
-  objects: SceneObject[],
-) {
-  const weaponObjects = objects.filter((object) => isWeaponObjectKind(object.kind));
-  if (weaponObjects.length === 0) {
-    return null;
-  }
-
-  const selectedId = useUiStore.getState().selectedObjectId;
-  const hitBody = Query.point(Array.from(bodies.values()), point).at(-1) ?? null;
-  const hitObject = hitBody ? findObjectForBodyLabel(objects, hitBody.label) : null;
-  const preferredObject =
-    (hitObject && isWeaponObjectKind(hitObject.kind) ? hitObject : null) ??
-    weaponObjects.find((object) => object.id === selectedId) ??
-    weaponObjects.find((object) => getWeaponIdForObjectKind(object.kind) === useGameStore.getState().activeWeapon) ??
-    weaponObjects[0]!;
-  const body = bodies.get(preferredObject.id);
-  return body ? { object: preferredObject, body } : null;
 }
 
 function makeDummyPartLabel(parentId: string, part: DummyPartName) {
@@ -319,7 +285,9 @@ function makeDummyPartLabel(parentId: string, part: DummyPartName) {
 
 function getDummyPartNameFromLabel(label: string): DummyPartName {
   const separatorIndex = label.indexOf(DUMMY_PART_LABEL);
-  return separatorIndex === -1 ? 'torso' : label.slice(separatorIndex + DUMMY_PART_LABEL.length) as DummyPartName;
+  return separatorIndex === -1
+    ? 'torso'
+    : (label.slice(separatorIndex + DUMMY_PART_LABEL.length) as DummyPartName);
 }
 
 function toScoreBodyPart(part: DummyPartName): BodyPartId {
@@ -373,16 +341,31 @@ function getDetachDamageThreshold(part: DummyPartName) {
   return Number.POSITIVE_INFINITY;
 }
 
-function shouldDetachPart(part: DummyPartName, weapon: WeaponDefinition, appliedDamage: number, remainingHp: number) {
+function shouldDetachPart(
+  part: DummyPartName,
+  weapon: WeaponDefinition,
+  appliedDamage: number,
+  remainingHp: number,
+) {
   if (part === 'torso') return false;
-  if (part === 'head' && weapon.id === 'sniper_rifle' && appliedDamage > 95) return true;
-  if (weapon.id === 'pump_shotgun' && appliedDamage > getDetachDamageThreshold(part) * 0.78) return true;
-  return remainingHp <= 0 && appliedDamage >= getDetachDamageThreshold(part) * 0.42;
+  if (part === 'head' && weapon.id === 'sniper_rifle' && appliedDamage > 95)
+    return true;
+  if (
+    weapon.id === 'pump_shotgun' &&
+    appliedDamage > getDetachDamageThreshold(part) * 0.78
+  )
+    return true;
+  return (
+    remainingHp <= 0 && appliedDamage >= getDetachDamageThreshold(part) * 0.42
+  );
 }
 
 function detachDummyPart(engine: Engine, rig: DummyRig, part: DummyPartName) {
   rig.constraints = rig.constraints.filter((constraint) => {
-    if (constraint.bodyA?.label === makeDummyPartLabel(rig.parentId, part) || constraint.bodyB?.label === makeDummyPartLabel(rig.parentId, part)) {
+    if (
+      constraint.bodyA?.label === makeDummyPartLabel(rig.parentId, part) ||
+      constraint.bodyB?.label === makeDummyPartLabel(rig.parentId, part)
+    ) {
       Composite.remove(engine.world, constraint);
       return false;
     }
@@ -508,12 +491,40 @@ function buildDummyRig(object: SceneObject): DummyRig {
     link(torso, { x: 0, y: -36 }, head, { x: 0, y: 14 }, 0.92, 0.22),
     link(torso, { x: -14, y: -24 }, leftUpperArm, { x: 0, y: -18 }, 0.88, 0.18),
     link(torso, { x: 14, y: -24 }, rightUpperArm, { x: 0, y: -18 }, 0.88, 0.18),
-    link(leftUpperArm, { x: 0, y: 18 }, leftLowerArm, { x: 0, y: -18 }, 0.84, 0.18),
-    link(rightUpperArm, { x: 0, y: 18 }, rightLowerArm, { x: 0, y: -18 }, 0.84, 0.18),
+    link(
+      leftUpperArm,
+      { x: 0, y: 18 },
+      leftLowerArm,
+      { x: 0, y: -18 },
+      0.84,
+      0.18,
+    ),
+    link(
+      rightUpperArm,
+      { x: 0, y: 18 },
+      rightLowerArm,
+      { x: 0, y: -18 },
+      0.84,
+      0.18,
+    ),
     link(torso, { x: -8, y: 32 }, leftUpperLeg, { x: 0, y: -20 }, 0.92, 0.14),
     link(torso, { x: 8, y: 32 }, rightUpperLeg, { x: 0, y: -20 }, 0.92, 0.14),
-    link(leftUpperLeg, { x: 0, y: 20 }, leftLowerLeg, { x: 0, y: -20 }, 0.9, 0.12),
-    link(rightUpperLeg, { x: 0, y: 20 }, rightLowerLeg, { x: 0, y: -20 }, 0.9, 0.12),
+    link(
+      leftUpperLeg,
+      { x: 0, y: 20 },
+      leftLowerLeg,
+      { x: 0, y: -20 },
+      0.9,
+      0.12,
+    ),
+    link(
+      rightUpperLeg,
+      { x: 0, y: 20 },
+      rightLowerLeg,
+      { x: 0, y: -20 },
+      0.9,
+      0.12,
+    ),
   ];
 
   const velocity = { x: object.vx, y: object.vy };
@@ -541,8 +552,14 @@ function applyDummyRigProperties(rig: DummyRig, object: SceneObject) {
   });
 }
 
-function removeDummyRig(engine: Engine, rig: DummyRig, bodies: Map<string, MatterBody>) {
-  rig.constraints.forEach((constraint) => Composite.remove(engine.world, constraint));
+function removeDummyRig(
+  engine: Engine,
+  rig: DummyRig,
+  bodies: Map<string, MatterBody>,
+) {
+  rig.constraints.forEach((constraint) =>
+    Composite.remove(engine.world, constraint),
+  );
   rig.bodies.forEach((body) => {
     Composite.remove(engine.world, body);
     bodies.delete(body.label);
@@ -600,7 +617,7 @@ function buildBody(object: SceneObject): MatterBody {
     body.label = object.id;
     Body.setAngle(body, object.angle);
     Body.setVelocity(body, { x: object.vx, y: object.vy });
-    Body.setAngularVelocity(body, object.vx * 0.004);
+    Body.setAngularVelocity(body, 0);
     return body;
   }
 
@@ -652,7 +669,13 @@ function drawDummySegment(
   ctx.rotate(body.angle);
   ctx.fillStyle = fillStyle;
   ctx.beginPath();
-  ctx.roundRect(-width / 2, -height / 2, width, height, Math.min(width, height) / 2);
+  ctx.roundRect(
+    -width / 2,
+    -height / 2,
+    width,
+    height,
+    Math.min(width, height) / 2,
+  );
   ctx.fill();
   ctx.restore();
 }
@@ -898,79 +921,110 @@ function drawShotgun(render: Render, body: MatterBody) {
   ctx.save();
   ctx.translate(body.position.x, body.position.y);
   ctx.rotate(body.angle);
-  const steel = ctx.createLinearGradient(-105, -10, 116, 12);
-  steel.addColorStop(0, '#14171a');
-  steel.addColorStop(0.35, '#47505a');
-  steel.addColorStop(0.7, '#1d2227');
-  steel.addColorStop(1, '#080a0d');
-  const wood = ctx.createLinearGradient(-120, -20, -52, 26);
-  wood.addColorStop(0, '#8a5630');
-  wood.addColorStop(0.55, '#5b3421');
-  wood.addColorStop(1, '#2f1b12');
+  const steel = ctx.createLinearGradient(-92, -18, 146, 18);
+  steel.addColorStop(0, '#0b0f14');
+  steel.addColorStop(0.28, '#323d46');
+  steel.addColorStop(0.5, '#76818a');
+  steel.addColorStop(0.72, '#222a31');
+  steel.addColorStop(1, '#06080b');
+  const polymer = ctx.createLinearGradient(-130, -24, 18, 34);
+  polymer.addColorStop(0, '#1a1d20');
+  polymer.addColorStop(0.5, '#38414a');
+  polymer.addColorStop(1, '#11161c');
+  const grip = ctx.createLinearGradient(-20, 6, 70, 32);
+  grip.addColorStop(0, '#4a2d1f');
+  grip.addColorStop(0.55, '#8b5632');
+  grip.addColorStop(1, '#2c1a13');
 
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.strokeStyle = 'rgba(5, 7, 10, 0.9)';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.7;
 
-  ctx.fillStyle = wood;
+  // Heavy tactical stock
+  ctx.fillStyle = polymer;
   ctx.beginPath();
-  ctx.moveTo(-118, -12);
-  ctx.lineTo(-74, -13);
-  ctx.quadraticCurveTo(-52, -8, -48, 4);
-  ctx.lineTo(-78, 25);
-  ctx.quadraticCurveTo(-110, 22, -126, 10);
+  ctx.moveTo(-130, -15);
+  ctx.lineTo(-84, -18);
+  ctx.quadraticCurveTo(-58, -12, -50, 2);
+  ctx.lineTo(-70, 25);
+  ctx.lineTo(-116, 24);
+  ctx.quadraticCurveTo(-132, 17, -140, 4);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
+  // Receiver
   ctx.fillStyle = steel;
   ctx.beginPath();
-  ctx.roundRect(-55, -12, 82, 24, 7);
-  ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.roundRect(22, -8, 116, 8, 3);
-  ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.roundRect(22, 3, 102, 7, 3);
+  ctx.roundRect(-60, -16, 94, 32, 8);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = wood;
+  // Rib and twin barrel structure
+  ctx.fillStyle = '#10161d';
   ctx.beginPath();
-  ctx.roundRect(2, 11, 56, 15, 6);
+  ctx.roundRect(24, -13, 124, 9, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = steel;
+  ctx.beginPath();
+  ctx.roundRect(22, -4, 132, 8, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#121820';
+  ctx.beginPath();
+  ctx.roundRect(24, 6, 112, 8, 3);
   ctx.fill();
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255, 220, 170, 0.18)';
+  // Pump grip
+  ctx.fillStyle = grip;
+  ctx.beginPath();
+  ctx.roundRect(-2, 15, 68, 18, 7);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255, 226, 190, 0.22)';
   ctx.lineWidth = 1;
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 8; i += 1) {
     ctx.beginPath();
-    ctx.moveTo(8 + i * 8, 14);
-    ctx.lineTo(2 + i * 8, 24);
+    ctx.moveTo(5 + i * 7, 17);
+    ctx.lineTo(-2 + i * 7, 31);
     ctx.stroke();
   }
 
   ctx.strokeStyle = 'rgba(5, 7, 10, 0.9)';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.7;
+  // Trigger guard and trigger
   ctx.beginPath();
-  ctx.moveTo(-30, 10);
-  ctx.quadraticCurveTo(-16, 14, -20, 27);
-  ctx.quadraticCurveTo(-33, 30, -41, 18);
+  ctx.moveTo(-28, 13);
+  ctx.quadraticCurveTo(-10, 16, -15, 31);
+  ctx.quadraticCurveTo(-33, 34, -44, 20);
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(-17, 12);
-  ctx.quadraticCurveTo(-12, 17, -15, 23);
+  ctx.moveTo(-15, 14);
+  ctx.quadraticCurveTo(-8, 20, -12, 27);
   ctx.stroke();
 
+  // Accent cuts and chamber pins
+  ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(-46, -4, 20, 4, 2);
+  ctx.roundRect(-14, -4, 18, 4, 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.roundRect(34, -1, 86, 2, 1);
+  ctx.fill();
+
+  // Muzzle openings
   ctx.fillStyle = '#05070a';
   ctx.beginPath();
-  ctx.ellipse(140, -4, 3.2, 5.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(154, -8.5, 4, 5.2, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.ellipse(126, 6, 2.8, 4.4, 0, 0, Math.PI * 2);
+  ctx.ellipse(154, 9.5, 4, 5.2, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -980,86 +1034,126 @@ function drawSniperRifle(render: Render, body: MatterBody) {
   ctx.save();
   ctx.translate(body.position.x, body.position.y);
   ctx.rotate(body.angle);
-  const polymer = ctx.createLinearGradient(-132, -18, 36, 24);
-  polymer.addColorStop(0, '#12171b');
-  polymer.addColorStop(0.48, '#313a40');
-  polymer.addColorStop(1, '#14191e');
-  const steel = ctx.createLinearGradient(-20, -8, 154, 8);
-  steel.addColorStop(0, '#2f363d');
-  steel.addColorStop(0.5, '#79838c');
-  steel.addColorStop(1, '#111418');
+  const polymer = ctx.createLinearGradient(-148, -28, 52, 32);
+  polymer.addColorStop(0, '#0d1218');
+  polymer.addColorStop(0.44, '#2b3540');
+  polymer.addColorStop(1, '#111821');
+  const steel = ctx.createLinearGradient(-30, -10, 214, 9);
+  steel.addColorStop(0, '#1f2933');
+  steel.addColorStop(0.36, '#77848f');
+  steel.addColorStop(0.66, '#303b44');
+  steel.addColorStop(1, '#070a0f');
+  const glow = 'rgba(103, 232, 249, 0.88)';
 
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.strokeStyle = 'rgba(3, 5, 7, 0.92)';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.6;
 
+  // Skeletonized futuristic stock
   ctx.fillStyle = polymer;
   ctx.beginPath();
-  ctx.moveTo(-137, -7);
-  ctx.lineTo(-92, -12);
-  ctx.lineTo(-54, -9);
-  ctx.lineTo(-30, 5);
-  ctx.lineTo(-66, 20);
-  ctx.lineTo(-116, 18);
-  ctx.lineTo(-148, 8);
+  ctx.moveTo(-152, -8);
+  ctx.lineTo(-118, -20);
+  ctx.lineTo(-68, -15);
+  ctx.lineTo(-36, -2);
+  ctx.lineTo(-54, 18);
+  ctx.lineTo(-108, 21);
+  ctx.lineTo(-150, 8);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.beginPath();
+  ctx.roundRect(-118, -6, 42, 12, 5);
+  ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
 
+  // Receiver and long barrel assembly
   ctx.fillStyle = steel;
   ctx.beginPath();
-  ctx.roundRect(-48, -10, 82, 20, 6);
+  ctx.roundRect(-54, -12, 94, 24, 6);
   ctx.fill();
   ctx.stroke();
   ctx.beginPath();
-  ctx.roundRect(28, -4.5, 150, 7, 3);
+  ctx.roundRect(32, -5, 176, 8, 3);
   ctx.fill();
   ctx.stroke();
+  ctx.fillStyle = '#0c1118';
   ctx.beginPath();
-  ctx.roundRect(176, -3.5, 26, 5, 2);
+  ctx.roundRect(202, -4, 36, 6, 2);
   ctx.fill();
   ctx.stroke();
 
+  // Rail and scope
   ctx.fillStyle = '#080b0f';
   ctx.beginPath();
-  ctx.roundRect(-18, -29, 72, 11, 5);
+  ctx.roundRect(-34, -30, 110, 7, 3);
   ctx.fill();
   ctx.stroke();
   ctx.beginPath();
-  ctx.roundRect(6, -23, 12, 18, 3);
+  ctx.roundRect(-2, -42, 62, 18, 8);
   ctx.fill();
   ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(60, -38, 26, 10, 5);
+  ctx.roundRect(-22, -38, 24, 10, 5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(70, -33, 2.6, 0, Math.PI * 2);
+  ctx.fill();
 
-  ctx.fillStyle = '#15191d';
+  // Magazine, grip, trigger guard
+  ctx.fillStyle = '#111821';
   ctx.beginPath();
-  ctx.moveTo(-18, 10);
-  ctx.lineTo(2, 12);
-  ctx.lineTo(-4, 48);
-  ctx.lineTo(-26, 48);
+  ctx.moveTo(-12, 11);
+  ctx.lineTo(14, 13);
+  ctx.lineTo(9, 52);
+  ctx.lineTo(-20, 51);
+  ctx.lineTo(-24, 24);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
   ctx.beginPath();
-  ctx.moveTo(-2, 10);
-  ctx.quadraticCurveTo(14, 15, 7, 29);
-  ctx.quadraticCurveTo(-9, 30, -13, 18);
+  ctx.moveTo(0, 11);
+  ctx.quadraticCurveTo(20, 15, 12, 32);
+  ctx.quadraticCurveTo(-7, 34, -14, 19);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(13, 11);
+  ctx.lineTo(28, 28);
+  ctx.lineTo(19, 31);
+  ctx.closePath();
+  ctx.fill();
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(190, 205, 216, 0.22)';
+  // Vent cuts, barrel highlight, muzzle
+  ctx.strokeStyle = 'rgba(190, 244, 255, 0.45)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(42, -1.5);
-  ctx.lineTo(162, -1.5);
+  ctx.moveTo(48, -1.4);
+  ctx.lineTo(190, -1.4);
   ctx.stroke();
+  ctx.fillStyle = glow;
+  for (let i = 0; i < 5; i += 1) {
+    ctx.beginPath();
+    ctx.roundRect(58 + i * 22, 5, 9, 3, 1.5);
+    ctx.fill();
+  }
   ctx.fillStyle = '#05070a';
   ctx.beginPath();
-  ctx.ellipse(204, -1, 3.5, 4.8, 0, 0, Math.PI * 2);
+  ctx.ellipse(240, -1, 4, 5.2, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
 
-function drawWeaponProp(render: Render, body: MatterBody, kind: SceneObject['kind']) {
+function drawWeaponProp(
+  render: Render,
+  body: MatterBody,
+  kind: SceneObject['kind'],
+) {
   if (kind === 'shotgun') {
     drawShotgun(render, body);
     return;
@@ -1069,6 +1163,49 @@ function drawWeaponProp(render: Render, body: MatterBody, kind: SceneObject['kin
     return;
   }
   drawColtGun(render, body);
+}
+
+function drawInteractionCue(
+  render: Render,
+  target: InteractableTarget | null,
+  selectedId: string | null,
+) {
+  if (!target) {
+    return;
+  }
+  const ctx = render.context;
+  const body = target.body;
+  const width = body.bounds.max.x - body.bounds.min.x;
+  const height = body.bounds.max.y - body.bounds.min.y;
+  const radius = Math.max(36, Math.min(140, Math.hypot(width, height) * 0.46));
+  const selected = selectedId === target.object.id;
+
+  ctx.save();
+  ctx.translate(body.position.x, body.position.y);
+  ctx.rotate(body.angle);
+  ctx.strokeStyle = selected
+    ? 'rgba(251, 191, 36, 0.92)'
+    : 'rgba(125, 211, 252, 0.82)';
+  ctx.fillStyle = selected
+    ? 'rgba(251, 191, 36, 0.08)'
+    : 'rgba(125, 211, 252, 0.07)';
+  ctx.lineWidth = selected ? 3 : 2;
+  ctx.setLineDash([10, 7]);
+  ctx.beginPath();
+  ctx.roundRect(-radius, -radius * 0.42, radius * 2, radius * 0.84, 12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = selected
+    ? 'rgba(251, 191, 36, 0.96)'
+    : 'rgba(125, 211, 252, 0.92)';
+  ctx.beginPath();
+  ctx.arc(-radius + 8, -radius * 0.42 + 8, 3, 0, Math.PI * 2);
+  ctx.arc(radius - 8, -radius * 0.42 + 8, 3, 0, Math.PI * 2);
+  ctx.arc(-radius + 8, radius * 0.42 - 8, 3, 0, Math.PI * 2);
+  ctx.arc(radius - 8, radius * 0.42 - 8, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 function drawGunshotTrace(render: Render, trace: GunshotTrace, now: number) {
@@ -1111,7 +1248,12 @@ function drawBulletProjectile(
   const life = Math.min(1, (now - projectile.createdAt) / 900);
   const ctx = render.context;
   const angle = Math.atan2(projectile.vy, projectile.vx);
-  const length = projectile.weapon.id === 'sniper_rifle' ? 18 : projectile.weapon.id === 'pump_shotgun' ? 10 : 12;
+  const length =
+    projectile.weapon.id === 'sniper_rifle'
+      ? 18
+      : projectile.weapon.id === 'pump_shotgun'
+        ? 10
+        : 12;
 
   ctx.save();
   ctx.translate(projectile.x, projectile.y);
@@ -1183,9 +1325,18 @@ function drawImpactBurst(render: Render, burst: ImpactBurst, now: number) {
   for (let index = 0; index < 6; index += 1) {
     const angle = (Math.PI * 2 * index) / 6 + life * 0.4;
     ctx.beginPath();
-    ctx.moveTo(Math.cos(angle) * radius * 0.45, Math.sin(angle) * radius * 0.45);
-    ctx.lineTo(Math.cos(angle) * radius * 0.88, Math.sin(angle) * radius * 0.88);
-    ctx.lineTo(Math.cos(angle + 0.18) * radius * 0.58, Math.sin(angle + 0.18) * radius * 0.58);
+    ctx.moveTo(
+      Math.cos(angle) * radius * 0.45,
+      Math.sin(angle) * radius * 0.45,
+    );
+    ctx.lineTo(
+      Math.cos(angle) * radius * 0.88,
+      Math.sin(angle) * radius * 0.88,
+    );
+    ctx.lineTo(
+      Math.cos(angle + 0.18) * radius * 0.58,
+      Math.sin(angle + 0.18) * radius * 0.58,
+    );
     ctx.closePath();
     ctx.fill();
   }
@@ -1207,7 +1358,15 @@ function drawSweatParticle(
   ctx.translate(x, y);
   ctx.fillStyle = particle.color.replace('ALPHA', String(alpha));
   ctx.beginPath();
-  ctx.ellipse(0, 0, particle.radius * 0.75, particle.radius * 1.35, 0, 0, Math.PI * 2);
+  ctx.ellipse(
+    0,
+    0,
+    particle.radius * 0.75,
+    particle.radius * 1.35,
+    0,
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
   ctx.restore();
 }
@@ -1256,7 +1415,11 @@ function drawSmokeParticle(render: Render, smoke: SmokeParticle, now: number) {
   ctx.restore();
 }
 
-function drawCinematicImpulse(render: Render, impulse: CinematicImpulse, now: number) {
+function drawCinematicImpulse(
+  render: Render,
+  impulse: CinematicImpulse,
+  now: number,
+) {
   const life = Math.min(1, (now - impulse.createdAt) / impulse.duration);
   const ctx = render.context;
   ctx.save();
@@ -1269,7 +1432,11 @@ function drawCinematicImpulse(render: Render, impulse: CinematicImpulse, now: nu
   ctx.restore();
 }
 
-function drawFloatingScoreText(render: Render, cue: FloatingScoreText, now: number) {
+function drawFloatingScoreText(
+  render: Render,
+  cue: FloatingScoreText,
+  now: number,
+) {
   const life = Math.min(1, (now - cue.createdAt) / cue.duration);
   const alpha = 1 - life;
   const ctx = render.context;
@@ -1287,28 +1454,45 @@ function drawFloatingScoreText(render: Render, cue: FloatingScoreText, now: numb
   ctx.restore();
 }
 
-function createImpactBursts(x: number, y: number, outcome: ShotOutcome): ImpactBurst[] {
-  const color = outcome === 'hit-human' || outcome === 'knockdown'
-    ? 'rgba(255, 239, 122, ALPHA)'
-    : 'rgba(148, 163, 184, ALPHA)';
-  return Array.from({ length: outcome === 'knockdown' ? 3 : 1 }, (_, index) => ({
-    id: `burst-${Date.now()}-${index}`,
-    x: x + (Math.random() - 0.5) * 14,
-    y: y + (Math.random() - 0.5) * 14,
-    radius: 18 + Math.random() * 16 + index * 8,
-    color,
-    createdAt: Date.now(),
-    duration: 360 + index * 90,
-  }));
+function createImpactBursts(
+  x: number,
+  y: number,
+  outcome: ShotOutcome,
+): ImpactBurst[] {
+  const color =
+    outcome === 'hit-human' || outcome === 'knockdown'
+      ? 'rgba(255, 239, 122, ALPHA)'
+      : 'rgba(148, 163, 184, ALPHA)';
+  return Array.from(
+    { length: outcome === 'knockdown' ? 3 : 1 },
+    (_, index) => ({
+      id: `burst-${Date.now()}-${index}`,
+      x: x + (Math.random() - 0.5) * 14,
+      y: y + (Math.random() - 0.5) * 14,
+      radius: 18 + Math.random() * 16 + index * 8,
+      color,
+      createdAt: Date.now(),
+      duration: 360 + index * 90,
+    }),
+  );
 }
 
-function createBloodSpray(point: Vector, direction: Vector, weapon: WeaponDefinition, bodyPart: BodyPartId | null, detached: boolean): BloodParticle[] {
-  const baseCount = weapon.id === 'pump_shotgun' ? 28 : weapon.id === 'sniper_rifle' ? 20 : 12;
-  const count = baseCount + (bodyPart === 'head' ? 14 : 0) + (detached ? 12 : 0);
+function createBloodSpray(
+  point: Vector,
+  direction: Vector,
+  weapon: WeaponDefinition,
+  bodyPart: BodyPartId | null,
+  detached: boolean,
+): BloodParticle[] {
+  const baseCount =
+    weapon.id === 'pump_shotgun' ? 28 : weapon.id === 'sniper_rifle' ? 20 : 12;
+  const count =
+    baseCount + (bodyPart === 'head' ? 14 : 0) + (detached ? 12 : 0);
   const spreadAngle = weapon.id === 'pump_shotgun' ? 1.25 : 0.72;
   return Array.from({ length: Math.min(54, count) }, (_, index) => {
     const spread = (Math.random() - 0.5) * spreadAngle;
-    const speed = 0.65 + Math.random() * (weapon.id === 'pump_shotgun' ? 1.9 : 1.35);
+    const speed =
+      0.65 + Math.random() * (weapon.id === 'pump_shotgun' ? 1.9 : 1.35);
     const sprayDirection = Vector.rotate(direction, spread);
     return {
       id: `blood-${Date.now()}-${index}`,
@@ -1317,18 +1501,30 @@ function createBloodSpray(point: Vector, direction: Vector, weapon: WeaponDefini
       vx: sprayDirection.x * speed,
       vy: sprayDirection.y * speed - Math.random() * 0.35,
       radius: 1.6 + Math.random() * (weapon.id === 'pump_shotgun' ? 3.8 : 2.7),
-      color: Math.random() > 0.25 ? 'rgba(132, 8, 18, ALPHA)' : 'rgba(84, 6, 13, ALPHA)',
+      color:
+        Math.random() > 0.25
+          ? 'rgba(132, 8, 18, ALPHA)'
+          : 'rgba(84, 6, 13, ALPHA)',
       createdAt: Date.now(),
       duration: 560 + Math.random() * 540,
     };
   });
 }
 
-function createBloodDecals(point: Vector, weapon: WeaponDefinition, bodyPart: BodyPartId | null): BloodDecal[] {
-  const count = Math.min(12, (weapon.id === 'pump_shotgun' ? 7 : 3) + (bodyPart === 'head' ? 4 : 0));
+function createBloodDecals(
+  point: Vector,
+  weapon: WeaponDefinition,
+  bodyPart: BodyPartId | null,
+): BloodDecal[] {
+  const count = Math.min(
+    12,
+    (weapon.id === 'pump_shotgun' ? 7 : 3) + (bodyPart === 'head' ? 4 : 0),
+  );
   return Array.from({ length: count }, (_, index) => ({
     id: `decal-${Date.now()}-${index}`,
-    x: point.x + (Math.random() - 0.5) * (weapon.id === 'pump_shotgun' ? 92 : 46),
+    x:
+      point.x +
+      (Math.random() - 0.5) * (weapon.id === 'pump_shotgun' ? 92 : 46),
     y: point.y + 40 + Math.random() * 95,
     width: 5 + Math.random() * (weapon.id === 'pump_shotgun' ? 15 : 9),
     height: 2 + Math.random() * 6,
@@ -1338,9 +1534,16 @@ function createBloodDecals(point: Vector, weapon: WeaponDefinition, bodyPart: Bo
   }));
 }
 
-function createShellCasings(muzzle: Vector, direction: Vector, weapon: WeaponDefinition): ShellCasing[] {
+function createShellCasings(
+  muzzle: Vector,
+  direction: Vector,
+  weapon: WeaponDefinition,
+): ShellCasing[] {
   return Array.from({ length: weapon.shellEjection.count }, (_, index) => {
-    const eject = Vector.rotate(Vector.neg(direction), weapon.shellEjection.angleRadians + (Math.random() - 0.5) * 0.4);
+    const eject = Vector.rotate(
+      Vector.neg(direction),
+      weapon.shellEjection.angleRadians + (Math.random() - 0.5) * 0.4,
+    );
     return {
       id: `shell-${Date.now()}-${index}`,
       x: muzzle.x - direction.x * 16,
@@ -1355,7 +1558,11 @@ function createShellCasings(muzzle: Vector, direction: Vector, weapon: WeaponDef
   });
 }
 
-function createSmoke(muzzle: Vector, direction: Vector, weapon: WeaponDefinition): SmokeParticle[] {
+function createSmoke(
+  muzzle: Vector,
+  direction: Vector,
+  weapon: WeaponDefinition,
+): SmokeParticle[] {
   const count = weapon.smoke === 'heavy' ? 12 : weapon.smoke === 'thin' ? 5 : 7;
   return Array.from({ length: count }, (_, index) => ({
     id: `smoke-${Date.now()}-${index}`,
@@ -1398,10 +1605,22 @@ function commitShotVisuals(
     bodyPart: shot.bodyPart,
   });
 
-  impactBursts.current.push(...createImpactBursts(shot.impact.x, shot.impact.y, shot.outcome));
+  impactBursts.current.push(
+    ...createImpactBursts(shot.impact.x, shot.impact.y, shot.outcome),
+  );
   if (shot.outcome === 'hit-human' || shot.outcome === 'knockdown') {
-    bloodSpray.current.push(...createBloodSpray(shot.impact, shot.direction, shot.weapon, shot.bodyPart, shot.detached));
-    bloodDecals.current.push(...createBloodDecals(shot.impact, shot.weapon, shot.bodyPart));
+    bloodSpray.current.push(
+      ...createBloodSpray(
+        shot.impact,
+        shot.direction,
+        shot.weapon,
+        shot.bodyPart,
+        shot.detached,
+      ),
+    );
+    bloodDecals.current.push(
+      ...createBloodDecals(shot.impact, shot.weapon, shot.bodyPart),
+    );
     if (shot.hitBodyLabel) {
       bleedEmitters.current.push({
         id: `bleed-${Date.now()}`,
@@ -1426,7 +1645,10 @@ function commitShotVisuals(
     id: `score-${Date.now()}`,
     x: shot.impact.x,
     y: shot.impact.y - 18,
-    text: scoreEvent.points > 0 ? `${scoreEvent.label} +${scoreEvent.points}` : scoreEvent.label,
+    text:
+      scoreEvent.points > 0
+        ? `${scoreEvent.label} +${scoreEvent.points}`
+        : scoreEvent.label,
     color: shot.outcome === 'hit-prop' ? '#cbd5e1' : '#fde68a',
     createdAt: Date.now(),
     duration: 780,
@@ -1468,20 +1690,27 @@ function createProjectileShot({
   const weapon = WEAPONS[weaponId];
   aimWeaponAtPoint(weaponBody, targetPoint);
   const muzzle = getWeaponMuzzle(weaponBody, weaponObject);
-  const rawDirection = Vector.normalise(Vector.rotate({ x: 1, y: 0 }, weaponBody.angle));
-  const spread = weapon.spreadRadians === 0 ? 0 : (Math.random() - 0.5) * weapon.spreadRadians;
+  const rawDirection = Vector.normalise(
+    Vector.rotate({ x: 1, y: 0 }, weaponBody.angle),
+  );
+  const spread =
+    weapon.spreadRadians === 0
+      ? 0
+      : (Math.random() - 0.5) * weapon.spreadRadians;
   const direction = Vector.rotate(rawDirection, spread);
-  const speedScale = weapon.id === 'sniper_rifle' ? 1.55 : weapon.id === 'pump_shotgun' ? 0.92 : 1.08;
+  const speedScale =
+    weapon.id === 'sniper_rifle'
+      ? 1.55
+      : weapon.id === 'pump_shotgun'
+        ? 0.92
+        : 1.08;
   const pixelsPerSecond = weapon.muzzleVelocity * speedScale;
 
   Body.applyForce(weaponBody, weaponBody.position, {
     x: -direction.x * weapon.recoil.kick * 0.045,
     y: -direction.y * weapon.recoil.kick * 0.045 - weapon.recoil.climb * 0.006,
   });
-  Body.setAngularVelocity(
-    weaponBody,
-    weaponBody.angularVelocity - weapon.recoil.climb * 0.08,
-  );
+  Body.setAngularVelocity(weaponBody, 0);
   onShake(weapon.shake, 140);
   muzzleFlashes.current.push({
     id: `flash-${Date.now()}`,
@@ -1537,14 +1766,24 @@ function resolveProjectileHit({
   onFlash: () => void;
 }): ShotResult {
   const weapon = projectile.weapon;
-  const impact = hitBody ? { x: projectile.x, y: projectile.y } : { x: projectile.x, y: projectile.y };
-  const hitObject = hitBody ? findObjectForBodyLabel(sceneObjects, hitBody.label) ?? null : null;
-  const isHumanTarget = hitObject?.kind === 'dummy' && hitObject.targetable !== false;
-  const part = hitBody && isHumanTarget ? getDummyPartNameFromLabel(hitBody.label) : null;
+  const impact = hitBody
+    ? { x: projectile.x, y: projectile.y }
+    : { x: projectile.x, y: projectile.y };
+  const hitObject = hitBody
+    ? (findObjectForBodyLabel(sceneObjects, hitBody.label) ?? null)
+    : null;
+  const isHumanTarget =
+    hitObject?.kind === 'dummy' && hitObject.targetable !== false;
+  const part =
+    hitBody && isHumanTarget ? getDummyPartNameFromLabel(hitBody.label) : null;
   const bodyPart = part ? toScoreBodyPart(part) : null;
   let detached = false;
   let damage = 0;
-  let outcome: ShotOutcome = isHumanTarget ? 'hit-human' : hitBody ? 'hit-prop' : 'miss';
+  let outcome: ShotOutcome = isHumanTarget
+    ? 'hit-human'
+    : hitBody
+      ? 'hit-prop'
+      : 'miss';
 
   if (hitBody && !hitBody.isStatic) {
     const hitPower = isHumanTarget ? weapon.impulse : weapon.impulse * 0.52;
@@ -1554,29 +1793,45 @@ function resolveProjectileHit({
     });
     Body.setAngularVelocity(
       hitBody,
-      hitBody.angularVelocity + (projectile.direction.x > 0 ? 0.34 : -0.34) * weapon.recoil.kick,
+      hitBody.angularVelocity +
+        (projectile.direction.x > 0 ? 0.34 : -0.34) * weapon.recoil.kick,
     );
   }
 
   if (isHumanTarget && hitObject && part) {
-    const runtime = humanoidRuntime.get(hitObject.id) ?? createHumanoidRuntime(hitObject.id);
+    const runtime =
+      humanoidRuntime.get(hitObject.id) ?? createHumanoidRuntime(hitObject.id);
     humanoidRuntime.set(hitObject.id, runtime);
     const partState = runtime.parts.get(part);
     if (partState) {
-      const distance = Vector.magnitude(Vector.sub(impact, { x: projectile.startX, y: projectile.startY }));
-      const falloffRange = Math.max(1, weapon.rangeFalloffEnd - weapon.rangeFalloffStart);
-      const falloff = distance <= weapon.rangeFalloffStart
-        ? 1
-        : Math.max(0.42, 1 - ((distance - weapon.rangeFalloffStart) / falloffRange) * 0.58);
+      const distance = Vector.magnitude(
+        Vector.sub(impact, { x: projectile.startX, y: projectile.startY }),
+      );
+      const falloffRange = Math.max(
+        1,
+        weapon.rangeFalloffEnd - weapon.rangeFalloffStart,
+      );
+      const falloff =
+        distance <= weapon.rangeFalloffStart
+          ? 1
+          : Math.max(
+              0.42,
+              1 - ((distance - weapon.rangeFalloffStart) / falloffRange) * 0.58,
+            );
       damage = Math.round(weapon.damage * getDamageMultiplier(part) * falloff);
       partState.hp = Math.max(0, partState.hp - damage);
-      detached = !partState.detached && shouldDetachPart(part, weapon, damage, partState.hp);
+      detached =
+        !partState.detached &&
+        shouldDetachPart(part, weapon, damage, partState.hp);
       if (detached) {
         partState.detached = true;
         const rig = dummyRigMap.get(hitObject.id);
         if (rig) {
           detachDummyPart(engine, rig, part);
-          Body.setAngularVelocity(hitBody, hitBody.angularVelocity + (Math.random() - 0.5) * 1.6);
+          Body.setAngularVelocity(
+            hitBody,
+            hitBody.angularVelocity + (Math.random() - 0.5) * 1.6,
+          );
         }
       }
       outcome = detached || partState.hp <= 0 ? 'knockdown' : 'hit-human';
@@ -1589,7 +1844,8 @@ function resolveProjectileHit({
     audio.play(weapon.audio.miss);
   }
 
-  const headshot = bodyPart === 'head' && (outcome === 'hit-human' || outcome === 'knockdown');
+  const headshot =
+    bodyPart === 'head' && (outcome === 'hit-human' || outcome === 'knockdown');
   if (headshot) {
     onShake(Math.max(weapon.shake, 6.5), 300);
     onFlash();
@@ -1625,15 +1881,19 @@ export function useSandboxPhysics({
   const engineRef = useRef<Engine | null>(null);
   const renderRef = useRef<Render | null>(null);
   const runnerRef = useRef<Runner | null>(null);
-  const mouseConstraintRef = useRef<MouseConstraint | null>(null);
+  const mouseRef = useRef<Mouse | null>(null);
   const mapRef = useRef<Map<string, MatterBody>>(new Map());
   const dummyRigMapRef = useRef<Map<string, DummyRig>>(new Map());
   const humanoidRuntimeRef = useRef<Map<string, HumanoidRuntime>>(new Map());
   const wallRef = useRef<MatterBody[]>([]);
   const frameRef = useRef<number | null>(null);
   const fpsClockRef = useRef({ last: 0, frames: 0 });
-  const heldWeaponRef = useRef<{ object: SceneObject; body: MatterBody } | null>(null);
-  const selectedWeaponRef = useRef<{ object: SceneObject; body: MatterBody } | null>(null);
+  const heldObjectRef = useRef<HeldObject | null>(null);
+  const selectedWeaponRef = useRef<{
+    object: SceneObject;
+    body: MatterBody;
+  } | null>(null);
+  const hoverTargetRef = useRef<InteractableTarget | null>(null);
   const pointerDownRef = useRef<{
     x: number;
     y: number;
@@ -1680,29 +1940,19 @@ export function useSandboxPhysics({
     });
     const runner = Runner.create();
     const mouse = Mouse.create(render.canvas);
-    const mouseConstraint = MouseConstraint.create(engine, {
-      mouse,
-      collisionFilter: {
-        mask: 0xffffffff,
-      },
-      constraint: {
-        stiffness: 0.12,
-        damping: 0.08,
-        render: { visible: false },
-      },
-    });
 
     render.mouse = mouse;
     engineRef.current = engine;
     renderRef.current = render;
     runnerRef.current = runner;
-    mouseConstraintRef.current = mouseConstraint;
+    mouseRef.current = mouse;
 
     Render.run(render);
     Runner.run(runner, engine);
-    Composite.add(engine.world, mouseConstraint);
 
     const bodies = mapRef.current;
+    const dummyRigMap = dummyRigMapRef.current;
+    const humanoidRuntimeMap = humanoidRuntimeRef.current;
 
     const fireWeaponAtPoint = (
       weaponTarget: { object: SceneObject; body: MatterBody } | null,
@@ -1715,9 +1965,13 @@ export function useSandboxPhysics({
         .getState()
         .objects.find((object) => object.id === weaponTarget.object.id);
       const currentBody = bodies.get(weaponTarget.object.id);
-      if (!currentObject || !currentBody || !isWeaponObjectKind(currentObject.kind)) {
+      if (
+        !currentObject ||
+        !currentBody ||
+        !isWeaponObjectKind(currentObject.kind)
+      ) {
         selectedWeaponRef.current = null;
-        heldWeaponRef.current = null;
+        heldObjectRef.current = null;
         return;
       }
       const weaponId = getWeaponIdForObjectKind(currentObject.kind);
@@ -1745,94 +1999,139 @@ export function useSandboxPhysics({
       }
       audio.current.play(projectile.weapon.audio.fire);
       bulletProjectilesRef.current.push(projectile);
-      bulletProjectilesRef.current = bulletProjectilesRef.current.slice(-MAX_BULLETS);
+      bulletProjectilesRef.current =
+        bulletProjectilesRef.current.slice(-MAX_BULLETS);
       selectedWeaponRef.current = { object: currentObject, body: currentBody };
+      wakeAndStabilizeBody(currentBody, false);
       selectObject(currentObject.id);
     };
 
-    const handlePointerDown = () => {
-      const point = mouseConstraint.mouse.position;
-      const hit =
-        Query.point(Array.from(bodies.values()), point).at(-1) ?? null;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) {
+        return;
+      }
+      const point = getCanvasPoint(render, event);
+      mouse.position.x = point.x;
+      mouse.position.y = point.y;
       const scene = useSceneStore.getState();
-      const target = hit ? findObjectForBodyLabel(scene.objects, hit.label) : null;
-      const targetId = target?.id ?? null;
-      if (target && isWeaponObjectKind(target.kind)) {
-        const body = bodies.get(target.id);
-        if (body) {
-          const weaponTarget = { object: target, body };
-          heldWeaponRef.current = weaponTarget;
-          selectedWeaponRef.current = weaponTarget;
+      const target = findInteractableTarget(point, bodies, scene.objects);
+      const targetId = target?.object.id ?? null;
+      if (target) {
+        const isWeapon = isWeaponObjectKind(target.object.kind);
+        wakeAndStabilizeBody(target.body, isWeapon);
+        heldObjectRef.current = {
+          ...target,
+          pointerOffset: Vector.sub(target.body.position, point),
+          lastPointer: point,
+          isWeapon,
+        };
+        hoverTargetRef.current = target;
+        if (isWeapon) {
+          const weaponBody = bodies.get(target.object.id) ?? target.body;
+          selectedWeaponRef.current = {
+            object: target.object,
+            body: weaponBody,
+          };
         }
+        render.canvas.setPointerCapture(event.pointerId);
       }
       pointerDownRef.current = {
         x: point.x,
         y: point.y,
-        targetId,
-        targetIsWeapon: Boolean(target && isWeaponObjectKind(target.kind)),
+        targetId: targetId,
+        targetIsWeapon: Boolean(
+          target && isWeaponObjectKind(target.object.kind),
+        ),
         moved: false,
       };
       selectObject(targetId);
     };
 
-    const handlePointerMove = () => {
+    const handlePointerMove = (event: PointerEvent) => {
+      const point = getCanvasPoint(render, event);
+      mouse.position.x = point.x;
+      mouse.position.y = point.y;
+      const heldObject = heldObjectRef.current;
+      if (heldObject) {
+        heldObject.lastPointer = point;
+      } else {
+        hoverTargetRef.current = findInteractableTarget(
+          point,
+          bodies,
+          useSceneStore.getState().objects,
+        );
+      }
       const pointerDown = pointerDownRef.current;
       if (!pointerDown) {
         return;
       }
-      const point = mouse.position;
       if (Math.hypot(point.x - pointerDown.x, point.y - pointerDown.y) > 8) {
         pointerDown.moved = true;
       }
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (event: PointerEvent) => {
+      const point = getCanvasPoint(render, event);
+      mouse.position.x = point.x;
+      mouse.position.y = point.y;
       const pointerDown = pointerDownRef.current;
+      const heldObject = heldObjectRef.current;
       pointerDownRef.current = null;
+      heldObjectRef.current = null;
+      if (heldObject) {
+        wakeAndStabilizeBody(heldObject.body, heldObject.isWeapon);
+        if (heldObject.isWeapon) {
+          const weaponBody =
+            bodies.get(heldObject.object.id) ?? heldObject.body;
+          selectedWeaponRef.current = {
+            object: heldObject.object,
+            body: weaponBody,
+          };
+        }
+      }
+      if (render.canvas.hasPointerCapture(event.pointerId)) {
+        render.canvas.releasePointerCapture(event.pointerId);
+      }
+      hoverTargetRef.current = findInteractableTarget(
+        point,
+        bodies,
+        useSceneStore.getState().objects,
+      );
       if (!pointerDown || pointerDown.moved || pointerDown.targetIsWeapon) {
         return;
       }
-      const weaponTarget = selectedWeaponRef.current;
-      if (!weaponTarget) {
-        return;
-      }
-      fireWeaponAtPoint(weaponTarget, mouse.position);
-    };
-
-    const handleStartDrag = (event: { body?: MatterBody }) => {
-      const body = event.body;
-      if (!body) {
-        return;
-      }
-      const scene = useSceneStore.getState();
-      const target = findObjectForBodyLabel(scene.objects, body.label);
-      if (!target || !isWeaponObjectKind(target.kind)) {
-        return;
-      }
-      heldWeaponRef.current = { object: target, body: bodies.get(target.id) ?? body };
-      selectedWeaponRef.current = heldWeaponRef.current;
-      selectObject(target.id);
-    };
-
-    const handleEndDrag = () => {
-      heldWeaponRef.current = null;
+      fireWeaponAtPoint(selectedWeaponRef.current, point);
     };
 
     const handleContextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      const rect = render.canvas.getBoundingClientRect();
-      const point = {
-        x: event.clientX - rect.left,
-        y: event.clientY - rect.top,
-      };
-      fireWeaponAtPoint(heldWeaponRef.current ?? selectedWeaponRef.current, point);
+      const point = getCanvasPoint(render, event);
+      mouse.position.x = point.x;
+      mouse.position.y = point.y;
+      const heldWeapon = heldObjectRef.current?.isWeapon
+        ? {
+            object: heldObjectRef.current.object,
+            body:
+              bodies.get(heldObjectRef.current.object.id) ??
+              heldObjectRef.current.body,
+          }
+        : null;
+      fireWeaponAtPoint(heldWeapon ?? selectedWeaponRef.current, point);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space') {
         return;
       }
-      const weaponTarget = heldWeaponRef.current ?? selectedWeaponRef.current;
+      const heldWeapon = heldObjectRef.current?.isWeapon
+        ? {
+            object: heldObjectRef.current.object,
+            body:
+              bodies.get(heldObjectRef.current.object.id) ??
+              heldObjectRef.current.body,
+          }
+        : null;
+      const weaponTarget = heldWeapon ?? selectedWeaponRef.current;
       if (!weaponTarget) {
         return;
       }
@@ -1840,20 +2139,23 @@ export function useSandboxPhysics({
       fireWeaponAtPoint(weaponTarget, mouse.position);
     };
 
-    Events.on(mouseConstraint, 'mousedown', handlePointerDown);
-    Events.on(mouseConstraint, 'startdrag', handleStartDrag);
-    Events.on(mouseConstraint, 'enddrag', handleEndDrag);
+    render.canvas.addEventListener('pointerdown', handlePointerDown);
     render.canvas.addEventListener('pointermove', handlePointerMove);
     render.canvas.addEventListener('pointerup', handlePointerUp);
+    render.canvas.addEventListener('pointercancel', handlePointerUp);
     render.canvas.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('keydown', handleKeyDown);
 
     const handleAfterRender = () => {
       const scene = useSceneStore.getState();
       const now = Date.now();
+      const selectedId = useUiStore.getState().selectedObjectId;
 
       scene.objects
-        .filter((object) => object.kind === 'dummy' || isWeaponObjectKind(object.kind))
+        .filter(
+          (object) =>
+            object.kind === 'dummy' || isWeaponObjectKind(object.kind),
+        )
         .forEach((object) => {
           if (object.kind === 'dummy') {
             const rig = dummyRigMapRef.current.get(object.id);
@@ -1869,31 +2171,54 @@ export function useSandboxPhysics({
           drawWeaponProp(render, body, object.kind);
         });
 
+      drawInteractionCue(
+        render,
+        heldObjectRef.current ?? hoverTargetRef.current,
+        selectedId,
+      );
+
       if (PRESENTATION_ENABLED) {
-        gunshotTracesRef.current.forEach((trace) => drawGunshotTrace(render, trace, now));
+        gunshotTracesRef.current.forEach((trace) =>
+          drawGunshotTrace(render, trace, now),
+        );
         bulletProjectilesRef.current.forEach((projectile) =>
           drawBulletProjectile(render, projectile, now),
         );
-        muzzleFlashesRef.current.forEach((flash) => drawMuzzleFlash(render, flash, now));
-        bloodDecalsRef.current.forEach((decal) => drawBloodDecal(render, decal));
-        shellCasingsRef.current.forEach((shell) => drawShellCasing(render, shell, now));
-        smokeParticlesRef.current.forEach((smoke) => drawSmokeParticle(render, smoke, now));
-        impactBurstsRef.current.forEach((burst) => drawImpactBurst(render, burst, now));
-        bloodSprayRef.current.forEach((particle) => drawSweatParticle(render, particle, now));
-        cinematicImpulsesRef.current.forEach((impulse) => drawCinematicImpulse(render, impulse, now));
-        floatingTextsRef.current.forEach((cue) => drawFloatingScoreText(render, cue, now));
+        muzzleFlashesRef.current.forEach((flash) =>
+          drawMuzzleFlash(render, flash, now),
+        );
+        bloodDecalsRef.current.forEach((decal) =>
+          drawBloodDecal(render, decal),
+        );
+        shellCasingsRef.current.forEach((shell) =>
+          drawShellCasing(render, shell, now),
+        );
+        smokeParticlesRef.current.forEach((smoke) =>
+          drawSmokeParticle(render, smoke, now),
+        );
+        impactBurstsRef.current.forEach((burst) =>
+          drawImpactBurst(render, burst, now),
+        );
+        bloodSprayRef.current.forEach((particle) =>
+          drawSweatParticle(render, particle, now),
+        );
+        cinematicImpulsesRef.current.forEach((impulse) =>
+          drawCinematicImpulse(render, impulse, now),
+        );
+        floatingTextsRef.current.forEach((cue) =>
+          drawFloatingScoreText(render, cue, now),
+        );
       }
     };
 
     Events.on(render, 'afterRender', handleAfterRender);
 
     return () => {
-      Events.off(mouseConstraint, 'mousedown', handlePointerDown);
-      Events.off(mouseConstraint, 'startdrag', handleStartDrag);
-      Events.off(mouseConstraint, 'enddrag', handleEndDrag);
       Events.off(render, 'afterRender', handleAfterRender);
+      render.canvas.removeEventListener('pointerdown', handlePointerDown);
       render.canvas.removeEventListener('pointermove', handlePointerMove);
       render.canvas.removeEventListener('pointerup', handlePointerUp);
+      render.canvas.removeEventListener('pointercancel', handlePointerUp);
       render.canvas.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('keydown', handleKeyDown);
       if (frameRef.current) {
@@ -1906,13 +2231,13 @@ export function useSandboxPhysics({
       render.canvas.remove();
       render.textures = {};
       bodies.clear();
-      dummyRigMapRef.current.clear();
-      humanoidRuntimeRef.current.clear();
+      dummyRigMap.clear();
+      humanoidRuntimeMap.clear();
       wallRef.current = [];
       engineRef.current = null;
       renderRef.current = null;
       runnerRef.current = null;
-      mouseConstraintRef.current = null;
+      mouseRef.current = null;
       gunshotTracesRef.current = [];
       bulletProjectilesRef.current = [];
       muzzleFlashesRef.current = [];
@@ -1999,7 +2324,10 @@ export function useSandboxPhysics({
         const nextRig = buildDummyRig(object);
         rigMap.set(object.id, nextRig);
         if (!humanoidRuntimeRef.current.has(object.id)) {
-          humanoidRuntimeRef.current.set(object.id, createHumanoidRuntime(object.id));
+          humanoidRuntimeRef.current.set(
+            object.id,
+            createHumanoidRuntime(object.id),
+          );
         }
         nextRig.bodies.forEach((body) => {
           map.set(body.label, body);
@@ -2107,16 +2435,48 @@ export function useSandboxPhysics({
       const timedEffect = timedEffectRef.current;
       const allBodies = Array.from(mapRef.current.values());
       const now = Date.now();
-      const heldWeapon = heldWeaponRef.current;
+      const heldObject = heldObjectRef.current;
 
-      if (heldWeapon && mouseConstraintRef.current) {
-        aimWeaponAtPoint(heldWeapon.body, mouseConstraintRef.current.mouse.position);
+      if (heldObject) {
+        const desiredPosition = Vector.add(
+          heldObject.lastPointer,
+          heldObject.pointerOffset,
+        );
+        const nextPosition = Vector.add(
+          heldObject.body.position,
+          Vector.mult(
+            Vector.sub(desiredPosition, heldObject.body.position),
+            HELD_BODY_LERP,
+          ),
+        );
+        Body.setPosition(heldObject.body, nextPosition);
+        Body.setVelocity(
+          heldObject.body,
+          clampVector(
+            Vector.mult(
+              Vector.sub(desiredPosition, heldObject.body.position),
+              0.22,
+            ),
+            HELD_MAX_SPEED,
+          ),
+        );
+        if (heldObject.isWeapon) {
+          aimWeaponAtPoint(heldObject.body, heldObject.lastPointer);
+          Body.setAngularVelocity(heldObject.body, 0);
+        } else {
+          Body.setAngularVelocity(
+            heldObject.body,
+            heldObject.body.angularVelocity * 0.12,
+          );
+        }
       }
 
       gunshotTracesRef.current = gunshotTracesRef.current.filter(
         (trace) => now - trace.createdAt < trace.duration,
       );
-      const projectileBodies = Array.from(mapRef.current.values()).filter((body) => body.label !== 'Mouse Constraint');
+      const projectileBodies = Array.from(mapRef.current.values()).filter(
+        (body) => body.label !== 'Mouse Constraint',
+      );
       const resolvedProjectiles: ShotResult[] = [];
       bulletProjectilesRef.current.forEach((projectile) => {
         if (projectile.resolved) {
@@ -2136,64 +2496,91 @@ export function useSandboxPhysics({
           { x: projectile.x, y: projectile.y },
           projectile.weapon.id === 'pump_shotgun' ? 12 : 7,
         ).filter((collision) => {
-          const collisionBody = collision.bodyA.isStatic ? collision.bodyB : collision.bodyA;
+          const collisionBody = collision.bodyA.isStatic
+            ? collision.bodyB
+            : collision.bodyA;
           return collisionBody.label !== 'Mouse Constraint';
         });
         const firstHit = hits
           .sort((left, right) => {
             const leftBody = left.bodyA.isStatic ? left.bodyB : left.bodyA;
             const rightBody = right.bodyA.isStatic ? right.bodyB : right.bodyA;
-            return Vector.magnitude(Vector.sub(leftBody.position, { x: projectile.prevX, y: projectile.prevY })) -
-              Vector.magnitude(Vector.sub(rightBody.position, { x: projectile.prevX, y: projectile.prevY }));
+            return (
+              Vector.magnitude(
+                Vector.sub(leftBody.position, {
+                  x: projectile.prevX,
+                  y: projectile.prevY,
+                }),
+              ) -
+              Vector.magnitude(
+                Vector.sub(rightBody.position, {
+                  x: projectile.prevX,
+                  y: projectile.prevY,
+                }),
+              )
+            );
           })
           .at(0);
 
         if (firstHit) {
-          const hitBody = firstHit.bodyA.isStatic ? firstHit.bodyB : firstHit.bodyA;
+          const hitBody = firstHit.bodyA.isStatic
+            ? firstHit.bodyB
+            : firstHit.bodyA;
           projectile.x = hitBody.position.x;
           projectile.y = hitBody.position.y;
           projectile.resolved = true;
-          resolvedProjectiles.push(resolveProjectileHit({
-            projectile,
-            hitBody,
-            sceneObjects: state.objects,
-            humanoidRuntime: humanoidRuntimeRef.current,
-            dummyRigMap: dummyRigMapRef.current,
-            engine: engineRef.current!,
-            audio: audio.current,
-            onShake,
-            onFlash,
-          }));
+          resolvedProjectiles.push(
+            resolveProjectileHit({
+              projectile,
+              hitBody,
+              sceneObjects: state.objects,
+              humanoidRuntime: humanoidRuntimeRef.current,
+              dummyRigMap: dummyRigMapRef.current,
+              engine: engineRef.current!,
+              audio: audio.current,
+              onShake,
+              onFlash,
+            }),
+          );
           return;
         }
 
-        if (projectile.distanceTravelled >= projectile.maxDistance || now - projectile.createdAt > 1800) {
+        if (
+          projectile.distanceTravelled >= projectile.maxDistance ||
+          now - projectile.createdAt > 1800
+        ) {
           projectile.resolved = true;
-          resolvedProjectiles.push(resolveProjectileHit({
-            projectile,
-            hitBody: null,
-            sceneObjects: state.objects,
-            humanoidRuntime: humanoidRuntimeRef.current,
-            dummyRigMap: dummyRigMapRef.current,
-            engine: engineRef.current!,
-            audio: audio.current,
-            onShake,
-            onFlash,
-          }));
+          resolvedProjectiles.push(
+            resolveProjectileHit({
+              projectile,
+              hitBody: null,
+              sceneObjects: state.objects,
+              humanoidRuntime: humanoidRuntimeRef.current,
+              dummyRigMap: dummyRigMapRef.current,
+              engine: engineRef.current!,
+              audio: audio.current,
+              onShake,
+              onFlash,
+            }),
+          );
         }
       });
-      bulletProjectilesRef.current = bulletProjectilesRef.current.filter((projectile) => !projectile.resolved);
-      resolvedProjectiles.forEach((shot) => commitShotVisuals(
-        shot,
-        gunshotTracesRef,
-        muzzleFlashesRef,
-        impactBurstsRef,
-        bloodSprayRef,
-        bloodDecalsRef,
-        bleedEmittersRef,
-        floatingTextsRef,
-        cinematicImpulsesRef,
-      ));
+      bulletProjectilesRef.current = bulletProjectilesRef.current.filter(
+        (projectile) => !projectile.resolved,
+      );
+      resolvedProjectiles.forEach((shot) =>
+        commitShotVisuals(
+          shot,
+          gunshotTracesRef,
+          muzzleFlashesRef,
+          impactBurstsRef,
+          bloodSprayRef,
+          bloodDecalsRef,
+          bleedEmittersRef,
+          floatingTextsRef,
+          cinematicImpulsesRef,
+        ),
+      );
       muzzleFlashesRef.current = muzzleFlashesRef.current.filter(
         (flash) => now - flash.createdAt < flash.duration,
       );
@@ -2205,7 +2592,11 @@ export function useSandboxPhysics({
       );
       bleedEmittersRef.current.forEach((emitter) => {
         const body = mapRef.current.get(emitter.bodyLabel);
-        if (!body || now - emitter.createdAt > emitter.duration || now - emitter.lastDropAt < 120 / emitter.intensity) {
+        if (
+          !body ||
+          now - emitter.createdAt > emitter.duration ||
+          now - emitter.lastDropAt < 120 / emitter.intensity
+        ) {
           return;
         }
         emitter.lastDropAt = now;
@@ -2222,7 +2613,9 @@ export function useSandboxPhysics({
         });
       });
       bleedEmittersRef.current = bleedEmittersRef.current.filter(
-        (emitter) => now - emitter.createdAt < emitter.duration && mapRef.current.has(emitter.bodyLabel),
+        (emitter) =>
+          now - emitter.createdAt < emitter.duration &&
+          mapRef.current.has(emitter.bodyLabel),
       );
       bloodSprayRef.current = bloodSprayRef.current.slice(-MAX_BLOOD_PARTICLES);
       bloodDecalsRef.current = bloodDecalsRef.current.slice(-MAX_BLOOD_DECALS);

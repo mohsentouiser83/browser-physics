@@ -19,3 +19,21 @@ Original prompt: change icon of meteor , ballon; change ui of ballon make bigger
 - Playwright gameplay smoke test is blocked in this environment because the Playwright package has no installed Chromium binary. Attempted to run the required web-game client via the bundled runtime; it failed at browser launch, and the browser install command hung without output.
 - Fixed firearm usability: added visible Grab/Fire mode buttons, disabled object dragging while firing, and now each shot aims the physical weapon at the clicked target point before spawning the bullet from the barrel.
 - Reworked post-sidebar sandbox controls: no interaction modes remain; drag any body to move it, click a weapon to select it, click the sandbox with a selected weapon to fire, and right-click/Space also fire. The bottom item drawer now closes with X, outside click, Escape, or successful drag/drop spawn.
+
+2026-07-19 lint/refactor pass:
+- Fixed the ESLint setup so source files are no longer excluded and TypeScript/TSX files are linted through `typescript-eslint`.
+- Added `@eslint/js` and `typescript-eslint` as dev dependencies for real flat-config TS linting.
+- Ignored generated `.web_game_playwright_client.*` helper files in ESLint.
+- Split low-level physics helpers out of the large sandbox hook into `src/physics/lib/body-labels.ts`, `src/physics/lib/interaction.ts`, and `src/physics/lib/scene-serialization.ts`.
+- Cleaned up lint findings exposed by source linting: removed an unused weapon helper, removed an unused Zustand `get` argument, changed audio settings storage to `const`, and stabilized effect cleanup refs.
+- Validation completed: `pnpm build`, `pnpm exec tsc --noEmit`, and `pnpm lint` pass.
+- Web-game smoke test completed against `http://127.0.0.1:5174/` using `.web_game_playwright_client.mjs`; screenshot/state written to `output/web-game/shot-0.png` and `output/web-game/state-0.json`.
+
+2026-07-19 UI/UX fix pass:
+- Fixed mobile toolbar overflow by switching toolbar actions to compact icon buttons below the `sm` breakpoint.
+- Prevented horizontal page shift by hiding root/body overflow and eliminating off-screen toolbar controls.
+- Renamed the drawer backdrop accessible label from `Close item drawer` to `Dismiss item drawer` so it no longer collides with the visible Close button.
+- Made initial sandbox object placement responsive to viewport width/height so the starter dummy and weapon fit on mobile.
+- Mounted the existing object inspector as a responsive overlay when an object is selected and restyled it for the dark sandbox UI.
+- Added Settings controls for pause/resume, gravity, and three save/load scene slots, exposing existing store features that were previously unreachable.
+- Validation completed: `pnpm build`, `pnpm exec tsc --noEmit`, and `pnpm lint` pass. Desktop/mobile Playwright screenshots show no toolbar overflow or negative page shift; focused mobile inspector check confirms the inspector is visible after selecting the dummy.

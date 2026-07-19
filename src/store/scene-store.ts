@@ -4,11 +4,7 @@ import {
   type MaterialKind,
 } from '@/physics/lib/materials';
 
-export type SceneObjectKind =
-  | 'dummy'
-  | 'colt'
-  | 'shotgun'
-  | 'sniper';
+export type SceneObjectKind = 'dummy' | 'colt' | 'shotgun' | 'sniper';
 
 export type SceneSnapshot = {
   objects: SceneObject[];
@@ -76,48 +72,81 @@ type SceneState = {
 const STORAGE_KEY = 'browser-physics-scenes';
 const HISTORY_LIMIT = 40;
 
-const initialObjects = (): SceneObject[] => [
-  applyMaterialPreset({
-    id: 'dummy-1',
-    label: 'Linear Man',
-    kind: 'dummy',
-    x: 420,
-    y: 220,
-    width: 62,
-    height: 168,
-    angle: 0.03,
-    vx: 0,
-    vy: 0,
-    mass: 1.35,
-    restitution: 0.18,
-    friction: 0.64,
-    density: 0.0022,
-    material: 'wood',
-    breakable: false,
-    locked: false,
-    fill: '#c49b74',
-  }, 'wood'),
-  applyMaterialPreset({
-    id: 'colt-1',
-    label: 'Colt Revolver',
-    kind: 'colt',
-    x: 560,
-    y: 150,
-    width: 152,
-    height: 54,
-    angle: -0.28,
-    vx: 0,
-    vy: 0,
-    mass: 1.15,
-    restitution: 0.2,
-    friction: 0.54,
-    density: 0.0024,
-    material: 'metal',
-    breakable: false,
-    locked: false,
-    fill: '#5f5a58',
-  }, 'metal'),
-];
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function getInitialLayout() {
+  const width = typeof window === 'undefined' ? 1280 : window.innerWidth;
+  const height = typeof window === 'undefined' ? 720 : window.innerHeight;
+  const usableWidth = Math.max(320, width - 32);
+  const compact = width < 640;
+  const dummyX = clamp(usableWidth * 0.34, 138, usableWidth - 170);
+  const dummyY = compact
+    ? clamp(height * 0.38, 220, 320)
+    : clamp(height * 0.56, 220, 420);
+  const weaponX = clamp(
+    dummyX + Math.min(150, usableWidth * 0.28),
+    190,
+    usableWidth - 92,
+  );
+  const weaponY = clamp(dummyY - 70, 116, 340);
+
+  return { dummyX, dummyY, weaponX, weaponY };
+}
+
+const initialObjects = (): SceneObject[] => {
+  const { dummyX, dummyY, weaponX, weaponY } = getInitialLayout();
+
+  return [
+    applyMaterialPreset(
+      {
+        id: 'dummy-1',
+        label: 'Linear Man',
+        kind: 'dummy',
+        x: dummyX,
+        y: dummyY,
+        width: 62,
+        height: 168,
+        angle: 0.03,
+        vx: 0,
+        vy: 0,
+        mass: 1.35,
+        restitution: 0.18,
+        friction: 0.64,
+        density: 0.0022,
+        material: 'wood',
+        breakable: false,
+        locked: false,
+        fill: '#c49b74',
+      },
+      'wood',
+    ),
+    applyMaterialPreset(
+      {
+        id: 'colt-1',
+        label: 'Colt Revolver',
+        kind: 'colt',
+        x: weaponX,
+        y: weaponY,
+        width: 152,
+        height: 54,
+        angle: -0.28,
+        vx: 0,
+        vy: 0,
+        mass: 1.15,
+        restitution: 0.2,
+        friction: 0.54,
+        density: 0.0024,
+        material: 'metal',
+        breakable: false,
+        locked: false,
+        fill: '#5f5a58',
+      },
+      'metal',
+    ),
+  ];
+};
 
 function makeId(prefix: string) {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
@@ -137,7 +166,9 @@ function createInitialSnapshot(): SceneSnapshot {
   };
 }
 
-function getSnapshot(state: Pick<SceneState, 'objects' | 'gravityScale'>): SceneSnapshot {
+function getSnapshot(
+  state: Pick<SceneState, 'objects' | 'gravityScale'>,
+): SceneSnapshot {
   return cloneSnapshot({
     objects: state.objects,
     gravityScale: state.gravityScale,
@@ -152,7 +183,9 @@ function withSnapshot(state: SceneState, snapshot: SceneSnapshot) {
 }
 
 function pushHistory(state: SceneState): HistoryState {
-  const nextPast = [...state.history.past, getSnapshot(state)].slice(-HISTORY_LIMIT);
+  const nextPast = [...state.history.past, getSnapshot(state)].slice(
+    -HISTORY_LIMIT,
+  );
   return { past: nextPast, future: [] };
 }
 
@@ -166,7 +199,9 @@ function loadSavedScenes(): Partial<Record<SavedSceneSlot, SceneSnapshot>> {
     if (!raw) {
       return {};
     }
-    const parsed = JSON.parse(raw) as Partial<Record<SavedSceneSlot, SceneSnapshot>>;
+    const parsed = JSON.parse(raw) as Partial<
+      Record<SavedSceneSlot, SceneSnapshot>
+    >;
     return Object.fromEntries(
       Object.entries(parsed).map(([key, value]) => [key, cloneSnapshot(value)]),
     ) as Partial<Record<SavedSceneSlot, SceneSnapshot>>;
@@ -175,7 +210,9 @@ function loadSavedScenes(): Partial<Record<SavedSceneSlot, SceneSnapshot>> {
   }
 }
 
-function persistSavedScenes(savedScenes: Partial<Record<SavedSceneSlot, SceneSnapshot>>) {
+function persistSavedScenes(
+  savedScenes: Partial<Record<SavedSceneSlot, SceneSnapshot>>,
+) {
   if (typeof window === 'undefined') {
     return;
   }
@@ -192,45 +229,113 @@ export function createObject(
   const y = spawnY ?? 60;
 
   if (kind === 'dummy') {
-    return applyMaterialPreset({
-      id: makeId('dummy'), label: 'Linear Man', kind, x, y,
-      width: 62, height: 168, angle: 0,
-      vx: 0, vy: 0, mass: 1.35, restitution: 0.18,
-      friction: 0.64, density: 0.0022, material: 'wood', breakable: false, locked: false, fill: '#c49b74',
-    }, 'wood');
+    return applyMaterialPreset(
+      {
+        id: makeId('dummy'),
+        label: 'Linear Man',
+        kind,
+        x,
+        y,
+        width: 62,
+        height: 168,
+        angle: 0,
+        vx: 0,
+        vy: 0,
+        mass: 1.35,
+        restitution: 0.18,
+        friction: 0.64,
+        density: 0.0022,
+        material: 'wood',
+        breakable: false,
+        locked: false,
+        fill: '#c49b74',
+      },
+      'wood',
+    );
   }
 
   if (kind === 'colt') {
-    return applyMaterialPreset({
-      id: makeId('colt'), label: 'Colt 1911', kind, x, y,
-      width: 138, height: 46, angle: -0.24,
-      vx: 0, vy: 0, mass: 1.1, restitution: 0.18,
-      friction: 0.58, density: 0.0026, material: 'metal', breakable: false, locked: false, fill: '#5f5a58',
-    }, 'metal');
+    return applyMaterialPreset(
+      {
+        id: makeId('colt'),
+        label: 'Colt 1911',
+        kind,
+        x,
+        y,
+        width: 138,
+        height: 46,
+        angle: -0.24,
+        vx: 0,
+        vy: 0,
+        mass: 1.1,
+        restitution: 0.18,
+        friction: 0.58,
+        density: 0.0026,
+        material: 'metal',
+        breakable: false,
+        locked: false,
+        fill: '#5f5a58',
+      },
+      'metal',
+    );
   }
 
   if (kind === 'shotgun') {
-    return applyMaterialPreset({
-      id: makeId('shotgun'), label: 'Pump Shotgun', kind, x, y,
-      width: 242, height: 52, angle: -0.16,
-      vx: 0, vy: 0, mass: 3.4, restitution: 0.11,
-      friction: 0.66, density: 0.0034, material: 'metal', breakable: false, locked: false, fill: '#40352b',
-    }, 'metal');
+    return applyMaterialPreset(
+      {
+        id: makeId('shotgun'),
+        label: 'Pump Shotgun',
+        kind,
+        x,
+        y,
+        width: 242,
+        height: 52,
+        angle: -0.16,
+        vx: 0,
+        vy: 0,
+        mass: 3.4,
+        restitution: 0.11,
+        friction: 0.66,
+        density: 0.0034,
+        material: 'metal',
+        breakable: false,
+        locked: false,
+        fill: '#40352b',
+      },
+      'metal',
+    );
   }
 
   if (kind === 'sniper') {
-    return applyMaterialPreset({
-      id: makeId('sniper'), label: 'Sniper Rifle', kind, x, y,
-      width: 292, height: 54, angle: -0.12,
-      vx: 0, vy: 0, mass: 5.2, restitution: 0.08,
-      friction: 0.72, density: 0.0038, material: 'metal', breakable: false, locked: false, fill: '#2e3439',
-    }, 'metal');
+    return applyMaterialPreset(
+      {
+        id: makeId('sniper'),
+        label: 'Sniper Rifle',
+        kind,
+        x,
+        y,
+        width: 292,
+        height: 54,
+        angle: -0.12,
+        vx: 0,
+        vy: 0,
+        mass: 5.2,
+        restitution: 0.08,
+        friction: 0.72,
+        density: 0.0038,
+        material: 'metal',
+        breakable: false,
+        locked: false,
+        fill: '#2e3439',
+      },
+      'metal',
+    );
   }
 
   return createObject('dummy', offset, x, y);
 }
 
-export const useSceneStore = create<SceneState>((set, get) => {
+export const useSceneStore = create<SceneState>((set) => {
   const initialSnapshot = createInitialSnapshot();
   const savedScenes = loadSavedScenes();
 

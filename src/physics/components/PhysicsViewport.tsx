@@ -1,7 +1,14 @@
 import {
   Box,
+  ChevronDown,
+  ChevronUp,
   Crosshair,
+  FolderOpen,
+  Gauge,
+  Pause,
+  Play,
   RotateCcw,
+  Save,
   Settings,
   SlidersHorizontal,
   Trash2,
@@ -12,6 +19,7 @@ import {
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { WEAPON_ORDER, WEAPONS } from '@/game/weapons';
 import { calculateAccuracy } from '@/game/scoring';
+import { ObjectInspector } from '@/features/inspector/components/ObjectInspector';
 import { useSandboxPhysics } from '@/physics/hooks/useSandboxPhysics';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/utils/cn';
@@ -84,7 +92,10 @@ const PhysicsStage = memo(function PhysicsStage({
 
   return (
     <section
-      className={cn('stage-shell relative h-full min-h-0 overflow-hidden', shakeClass)}
+      className={cn(
+        'stage-shell relative h-full min-h-0 overflow-hidden',
+        shakeClass,
+      )}
     >
       <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.055)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.055)_1px,transparent_1px)] bg-[size:56px_56px]" />
       <div className="absolute inset-x-0 top-0 h-48 bg-[radial-gradient(circle_at_top,rgba(242,196,126,0.2),transparent_66%)]" />
@@ -94,7 +105,10 @@ const PhysicsStage = memo(function PhysicsStage({
         className="pointer-events-none absolute inset-0 z-20 animate-[stage-flash_180ms_ease-out] bg-white/0"
       />
       <div className="relative h-full min-h-0 overflow-hidden">
-        <div ref={hostRef} className="relative h-full min-h-0 overflow-hidden" />
+        <div
+          ref={hostRef}
+          className="relative h-full min-h-0 overflow-hidden"
+        />
       </div>
     </section>
   );
@@ -116,10 +130,13 @@ function CategoryButton({
       type="button"
       aria-label={label}
       onClick={onClick}
-      className={cn('sandbox-toolbar-button', active && 'sandbox-toolbar-button-active')}
+      className={cn(
+        'sandbox-toolbar-button',
+        active && 'sandbox-toolbar-button-active',
+      )}
     >
       <Icon size={18} />
-      <span>{label}</span>
+      <span className="hidden sm:inline">{label}</span>
     </button>
   );
 }
@@ -148,7 +165,9 @@ function SpawnTile({
         <Icon size={18} />
       </span>
       <span className="min-w-0 text-left">
-        <span className="block truncate text-sm font-semibold text-white">{label}</span>
+        <span className="block truncate text-sm font-semibold text-white">
+          {label}
+        </span>
         <span className="block truncate text-xs text-white/48">{detail}</span>
       </span>
     </button>
@@ -160,10 +179,16 @@ export function PhysicsViewport() {
   const gravityScale = useSceneStore((state) => state.gravityScale);
   const objects = useSceneStore((state) => state.objects);
   const addObject = useSceneStore((state) => state.addObject);
+  const savedScenes = useSceneStore((state) => state.savedScenes);
+  const setGravityScale = useSceneStore((state) => state.setGravityScale);
+  const saveScene = useSceneStore((state) => state.saveScene);
+  const loadScene = useSceneStore((state) => state.loadScene);
 
   const effectPulse = useUiStore((state) => state.effectPulse);
   const physicsRunning = useUiStore((state) => state.physicsRunning);
   const selectObject = useUiStore((state) => state.selectObject);
+  const selectedObjectId = useUiStore((state) => state.selectedObjectId);
+  const togglePhysics = useUiStore((state) => state.togglePhysics);
 
   const score = useGameStore((state) => state.score);
   const shotsFired = useGameStore((state) => state.shotsFired);
@@ -175,9 +200,11 @@ export function PhysicsViewport() {
   const toggleFpsDebug = useGameStore((state) => state.toggleFpsDebug);
 
   const [activeDrawer, setActiveDrawer] = useState<DrawerCategory | null>(null);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
   const [spawnDrag, setSpawnDrag] = useState<SpawnDrag | null>(null);
   const [shakeClass, setShakeClass] = useState('');
   const [flashKey, setFlashKey] = useState(0);
+  const [savedSlotPulse, setSavedSlotPulse] = useState<string | null>(null);
   const shakeTimerRef = useRef<number | null>(null);
 
   const accuracy = calculateAccuracy(humanHits, shotsFired);
@@ -187,7 +214,10 @@ export function PhysicsViewport() {
     if (shakeTimerRef.current) {
       window.clearTimeout(shakeTimerRef.current);
     }
-    shakeTimerRef.current = window.setTimeout(() => setShakeClass(''), duration);
+    shakeTimerRef.current = window.setTimeout(
+      () => setShakeClass(''),
+      duration,
+    );
   }, []);
 
   const onFlash = useCallback(() => {
@@ -217,6 +247,15 @@ export function PhysicsViewport() {
     [setActiveWeapon],
   );
 
+  const saveSlot = useCallback(
+    (slot: 'slot-1' | 'slot-2' | 'slot-3') => {
+      saveScene(slot);
+      setSavedSlotPulse(slot);
+      window.setTimeout(() => setSavedSlotPulse(null), 900);
+    },
+    [saveScene],
+  );
+
   useEffect(() => {
     if (!spawnDrag) {
       return;
@@ -244,6 +283,7 @@ export function PhysicsViewport() {
             event.clientY - rect.top,
           );
           setActiveDrawer(null);
+          setToolbarCollapsed(true);
         }
       }
       setSpawnDrag(null);
@@ -291,7 +331,9 @@ export function PhysicsViewport() {
       <div className="pointer-events-none absolute top-5 left-5 z-30">
         <div className="minimal-hud-panel">
           <p className="section-label">Score</p>
-          <p className="text-2xl font-black text-amber-200">{score.toLocaleString()}</p>
+          <p className="text-2xl font-black text-amber-200">
+            {score.toLocaleString()}
+          </p>
         </div>
       </div>
 
@@ -308,125 +350,229 @@ export function PhysicsViewport() {
         )}
       </div>
 
-      {activeDrawer && (
+      {activeDrawer && !toolbarCollapsed && (
         <>
           <button
             type="button"
-            aria-label="Close item drawer"
+            aria-label="Dismiss item drawer"
             className="absolute inset-0 z-[35] cursor-default bg-transparent"
             onClick={() => setActiveDrawer(null)}
           />
           <div className="absolute inset-x-0 bottom-24 z-40 flex justify-center px-3">
-            <div className="bottom-sheet" onClick={(event) => event.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between gap-4">
-              <div>
-                <p className="section-label">{activeDrawer}</p>
-                <h2 className="text-lg font-black text-white">
-                  {activeDrawer === 'stickman'
-                    ? 'Stickman'
-                    : activeDrawer === 'weapons'
-                      ? 'Weapons'
-                      : activeDrawer === 'props'
-                        ? 'Props'
-                        : 'Settings'}
-                </h2>
+            <div
+              className="bottom-sheet"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="mb-4 flex items-center justify-between gap-4">
+                <div>
+                  <p className="section-label">{activeDrawer}</p>
+                  <h2 className="text-lg font-black text-white">
+                    {activeDrawer === 'stickman'
+                      ? 'Stickman'
+                      : activeDrawer === 'weapons'
+                        ? 'Weapons'
+                        : activeDrawer === 'props'
+                          ? 'Props'
+                          : 'Settings'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  className="icon-button"
+                  onClick={() => setActiveDrawer(null)}
+                >
+                  <X size={18} />
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label="Close"
-                className="icon-button"
-                onClick={() => setActiveDrawer(null)}
-              >
-                <X size={18} />
-              </button>
-            </div>
 
-            {activeDrawer === 'stickman' && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <SpawnTile
-                  icon={UserPlus}
-                  label="Stickman"
-                  detail="Drag into the sandbox"
-                  onPointerDown={(event) =>
-                    startSpawnDrag(event, 'dummy', 'Stickman', UserPlus)
-                  }
-                />
-              </div>
-            )}
+              {activeDrawer === 'stickman' && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <SpawnTile
+                    icon={UserPlus}
+                    label="Stickman"
+                    detail="Drag into the sandbox"
+                    onPointerDown={(event) =>
+                      startSpawnDrag(event, 'dummy', 'Stickman', UserPlus)
+                    }
+                  />
+                </div>
+              )}
 
-            {activeDrawer === 'weapons' && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                {WEAPON_ORDER.map((weaponId) => {
-                  const weapon = WEAPONS[weaponId];
-                  return (
-                    <SpawnTile
-                      key={weaponId}
-                      icon={Crosshair}
-                      label={weapon.label}
-                      detail={`${weapon.firearmClass} · ${weapon.damage} dmg`}
-                      onPointerDown={(event) =>
-                        startSpawnDrag(
-                          event,
-                          WEAPON_OBJECT_KIND[weaponId],
-                          weapon.label,
-                          Crosshair,
-                          weaponId,
-                        )
+              {activeDrawer === 'weapons' && (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {WEAPON_ORDER.map((weaponId) => {
+                    const weapon = WEAPONS[weaponId];
+                    return (
+                      <SpawnTile
+                        key={weaponId}
+                        icon={Crosshair}
+                        label={weapon.label}
+                        detail={`${weapon.firearmClass} · ${weapon.damage} dmg`}
+                        onPointerDown={(event) =>
+                          startSpawnDrag(
+                            event,
+                            WEAPON_OBJECT_KIND[weaponId],
+                            weapon.label,
+                            Crosshair,
+                            weaponId,
+                          )
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeDrawer === 'props' && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <SpawnTile
+                    icon={Box}
+                    label="Props"
+                    detail="Coming later"
+                    disabled
+                  />
+                </div>
+              )}
+
+              {activeDrawer === 'settings' && (
+                <div className="grid gap-4">
+                  <div className="grid gap-3 sm:grid-cols-4">
+                    <Button
+                      variant={physicsRunning ? 'secondary' : 'primary'}
+                      onClick={togglePhysics}
+                    >
+                      {physicsRunning ? (
+                        <Pause size={16} />
+                      ) : (
+                        <Play size={16} />
+                      )}
+                      {physicsRunning ? 'Pause' : 'Resume'}
+                    </Button>
+                    <Button onClick={resetSandbox}>
+                      <RotateCcw size={16} />
+                      Reset
+                    </Button>
+                    <Button onClick={clearSandbox}>
+                      <Trash2 size={16} />
+                      Clear
+                    </Button>
+                    <Button
+                      variant={fpsDebug ? 'primary' : 'ghost'}
+                      onClick={toggleFpsDebug}
+                    >
+                      <SlidersHorizontal size={16} />
+                      {fpsDebug ? 'Debug On' : 'Debug Off'}
+                    </Button>
+                  </div>
+
+                  <label className="grid gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-3">
+                    <span className="flex items-center justify-between gap-3 text-sm text-white/72">
+                      <span className="inline-flex items-center gap-2 font-semibold text-white">
+                        <Gauge size={16} />
+                        Gravity
+                      </span>
+                      <span>{gravityScale.toFixed(2)}</span>
+                    </span>
+                    <input
+                      className="w-full accent-amber-300"
+                      type="range"
+                      min="0"
+                      max="1.8"
+                      step="0.05"
+                      value={gravityScale}
+                      onChange={(event) =>
+                        setGravityScale(Number(event.target.value), false)
                       }
                     />
-                  );
-                })}
-              </div>
-            )}
+                  </label>
 
-            {activeDrawer === 'props' && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <SpawnTile icon={Box} label="Props" detail="Coming later" disabled />
-              </div>
-            )}
-
-            {activeDrawer === 'settings' && (
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Button onClick={resetSandbox}>
-                  <RotateCcw size={16} />
-                  Reset
-                </Button>
-                <Button onClick={clearSandbox}>
-                  <Trash2 size={16} />
-                  Clear
-                </Button>
-                <Button
-                  variant={fpsDebug ? 'primary' : 'secondary'}
-                  onClick={toggleFpsDebug}
-                >
-                  <SlidersHorizontal size={16} />
-                  {fpsDebug ? 'Debug On' : 'Debug Off'}
-                </Button>
-              </div>
-            )}
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {(['slot-1', 'slot-2', 'slot-3'] as const).map(
+                      (slot, index) => {
+                        const hasScene = Boolean(savedScenes[slot]);
+                        return (
+                          <div
+                            key={slot}
+                            className="grid gap-2 rounded-xl border border-white/10 bg-white/5 p-2"
+                          >
+                            <p className="section-label">Slot {index + 1}</p>
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button onClick={() => saveSlot(slot)}>
+                                <Save size={15} />
+                                {savedSlotPulse === slot ? 'Saved' : 'Save'}
+                              </Button>
+                              <Button
+                                disabled={!hasScene}
+                                onClick={() => loadScene(slot)}
+                                className={!hasScene ? 'opacity-45' : undefined}
+                              >
+                                <FolderOpen size={15} />
+                                Load
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      },
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </>
       )}
 
       <div className="absolute inset-x-0 bottom-5 z-50 flex justify-center px-3">
-        <div className="sandbox-toolbar">
-          {bottomCategories.map(({ id, label, icon }) => (
-            <CategoryButton
-              key={id}
-              active={activeDrawer === id}
-              icon={icon}
-              label={label}
-              onClick={() => setActiveDrawer((current) => (current === id ? null : id))}
-            />
-          ))}
-        </div>
+        {toolbarCollapsed ? (
+          <button
+            type="button"
+            aria-label="Expand tools"
+            className="sandbox-toolbar-fab"
+            onClick={() => setToolbarCollapsed(false)}
+          >
+            <ChevronUp size={20} />
+          </button>
+        ) : (
+          <div className="sandbox-toolbar">
+            {bottomCategories.map(({ id, label, icon }) => (
+              <CategoryButton
+                key={id}
+                active={activeDrawer === id}
+                icon={icon}
+                label={label}
+                onClick={() =>
+                  setActiveDrawer((current) => (current === id ? null : id))
+                }
+              />
+            ))}
+            <button
+              type="button"
+              aria-label="Collapse tools"
+              className="sandbox-toolbar-collapse"
+              onClick={() => {
+                setActiveDrawer(null);
+                setToolbarCollapsed(true);
+              }}
+            >
+              <ChevronDown size={18} />
+            </button>
+          </div>
+        )}
       </div>
+
+      {selectedObjectId && !activeDrawer && !toolbarCollapsed && (
+        <aside className="inspector-panel">
+          <ObjectInspector />
+        </aside>
+      )}
 
       {spawnDrag && (
         <div
           className="spawn-drag-ghost"
-          style={{ transform: `translate3d(${spawnDrag.x}px, ${spawnDrag.y}px, 0)` }}
+          style={{
+            transform: `translate3d(${spawnDrag.x}px, ${spawnDrag.y}px, 0)`,
+          }}
         >
           {(() => {
             const Icon = spawnDrag.icon;

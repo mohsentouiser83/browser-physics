@@ -25,7 +25,7 @@ let ctx: AudioContext | null = null;
 let masterBus: GainNode | null = null;
 let effectsBus: GainNode | null = null;
 let uiBus: GainNode | null = null;
-let audioSettings = {
+const audioSettings = {
   master: 0.7,
   effects: 0.9,
   ui: 0.8,
@@ -70,7 +70,11 @@ function noiseBuffer(duration: number, sampleRate: number): AudioBuffer {
   return buffer;
 }
 
-function bandpass(input: AudioNode, frequency: number, Q: number): BiquadFilterNode {
+function bandpass(
+  input: AudioNode,
+  frequency: number,
+  Q: number,
+): BiquadFilterNode {
   const filter = getCtx().createBiquadFilter();
   filter.type = 'bandpass';
   filter.frequency.value = frequency;
@@ -101,11 +105,18 @@ function gain(value: number): GainNode {
   return g;
 }
 
-function connectChain(nodes: AudioNode[], category: 'effects' | 'ui' = 'effects') {
+function connectChain(
+  nodes: AudioNode[],
+  category: 'effects' | 'ui' = 'effects',
+) {
   for (let i = 0; i < nodes.length - 1; i++) {
     nodes[i].connect(nodes[i + 1]);
   }
-  nodes[nodes.length - 1].connect(category === 'ui' ? (uiBus ?? getCtx().destination) : (effectsBus ?? getCtx().destination));
+  nodes[nodes.length - 1].connect(
+    category === 'ui'
+      ? (uiBus ?? getCtx().destination)
+      : (effectsBus ?? getCtx().destination),
+  );
 }
 
 /* ── sound presets ───────────────────────────────────────────── */
@@ -148,7 +159,10 @@ function playUiClick() {
   osc.stop(t + 0.09);
 }
 
-function playToyTone(kind: 'pop' | 'boom' | 'zap' | 'twang' | 'thunk' | 'boing' | 'whiff' | 'clear') {
+function playToyTone(
+  kind:
+    'pop' | 'boom' | 'zap' | 'twang' | 'thunk' | 'boing' | 'whiff' | 'clear',
+) {
   const c = getCtx();
   const t = c.currentTime;
   const osc = c.createOscillator();
@@ -157,16 +171,30 @@ function playToyTone(kind: 'pop' | 'boom' | 'zap' | 'twang' | 'thunk' | 'boing' 
   const noiseGain = gain(kind === 'whiff' ? 0.09 : 0.16);
 
   osc.type = kind === 'twang' || kind === 'boing' ? 'triangle' : 'square';
-  const start = kind === 'boom' ? 120 : kind === 'zap' ? 980 : kind === 'clear' ? 660 : 420;
-  const end = kind === 'boing' ? 820 : kind === 'whiff' ? 260 : kind === 'boom' ? 45 : 180;
+  const start =
+    kind === 'boom' ? 120 : kind === 'zap' ? 980 : kind === 'clear' ? 660 : 420;
+  const end =
+    kind === 'boing'
+      ? 820
+      : kind === 'whiff'
+        ? 260
+        : kind === 'boom'
+          ? 45
+          : 180;
   osc.frequency.setValueAtTime(start, t);
   osc.frequency.exponentialRampToValueAtTime(end, t + 0.18);
-  g.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'clear' ? 0.42 : 0.2));
+  g.gain.exponentialRampToValueAtTime(
+    0.001,
+    t + (kind === 'clear' ? 0.42 : 0.2),
+  );
   connectChain([osc, g]);
 
   ns.buffer = noiseBuffer(kind === 'boom' ? 0.28 : 0.12, c.sampleRate);
   noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-  const filteredNoise = kind === 'whiff' ? highpass(ns, 1800) : bandpass(ns, kind === 'boom' ? 180 : 1100, 1.6);
+  const filteredNoise =
+    kind === 'whiff'
+      ? highpass(ns, 1800)
+      : bandpass(ns, kind === 'boom' ? 180 : 1100, 1.6);
   connectChain([ns, filteredNoise, noiseGain]);
 
   osc.start(t);
@@ -180,17 +208,27 @@ function playFirearm(kind: 'pistol' | 'shotgun' | 'rifle') {
   const power = kind === 'shotgun' ? 0.52 : kind === 'rifle' ? 0.44 : 0.28;
   const body = c.createOscillator();
   body.type = 'sawtooth';
-  body.frequency.setValueAtTime(kind === 'rifle' ? 130 : kind === 'shotgun' ? 95 : 180, t);
+  body.frequency.setValueAtTime(
+    kind === 'rifle' ? 130 : kind === 'shotgun' ? 95 : 180,
+    t,
+  );
   body.frequency.exponentialRampToValueAtTime(36, t + 0.16);
   const bodyGain = gain(power);
-  bodyGain.gain.exponentialRampToValueAtTime(0.001, t + (kind === 'shotgun' ? 0.42 : 0.24));
+  bodyGain.gain.exponentialRampToValueAtTime(
+    0.001,
+    t + (kind === 'shotgun' ? 0.42 : 0.24),
+  );
   connectChain([body, lowpass(body, kind === 'rifle' ? 520 : 430), bodyGain]);
 
   const crack = c.createBufferSource();
   crack.buffer = noiseBuffer(kind === 'shotgun' ? 0.32 : 0.18, c.sampleRate);
   const crackGain = gain(kind === 'pistol' ? 0.26 : 0.38);
   crackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-  connectChain([crack, highpass(crack, kind === 'shotgun' ? 900 : 1500), crackGain]);
+  connectChain([
+    crack,
+    highpass(crack, kind === 'shotgun' ? 900 : 1500),
+    crackGain,
+  ]);
 
   body.start(t);
   body.stop(t + 0.45);
